@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Notenfall – MIDI-Übe-Player</title>
+<title>Klavier – Noten lesen und üben</title>
 <!--
-  Falling-notes practice player for MIDI files. Single file, no build, no server:
-  open it in a browser, load a .mid (button or drag & drop).
+  Klavier-Übe-Programm im Browser. Kein Build, kein Server: Seite öffnen,
+  MusicXML laden (Knopf oder Ziehen & Ablegen) – oder im Kurs Notenlesen lernen.
 
-  Audio is synthesised from the MIDI events at play time, so changing the tempo
-  never changes pitch (unlike slowing down a video).
+  Auftrag (ChatGPT-Gespräch 2026-12-02, 9:02, vom Auftraggeber übergeben):
+  „MIDI als Laden aus Datei – das weg, nur MusicXML bleibt“; die fallenden Noten
+  „brauchen wir eigentlich nicht“ – Hauptansicht ist das Notenblatt, die aktuelle
+  Note wird „halbtransparent farbig“ markiert; der Notenfall bleibt als Ansicht.
 
-  Hands = MIDI tracks with notes (fallnotes writes "Rechte Hand" / "Linke Hand");
-  a single-track file is split by channel.
+  Klang wird beim Abspielen synthetisiert; Tempoänderung ändert die Tonhöhe nicht.
+  Hände = Notensysteme der Partitur (oben rechte, unten linke Hand).
 -->
 <style>
   :root { --bg:#161616; --panel:#202020; --fg:#e8e8e8; --muted:#9a9a9a; --acc:#f5b82e; }
@@ -63,14 +65,25 @@
   #drop.hidden { display:none; }
   #drop.over { background:#2a2a1a; color:var(--fg); }
   .hint { font-size:13px; color:#777; }
+  /* Ansicht „Noten“: Notenblatt füllt die Fläche, darunter nur die Tastatur */
+  #app.noten #sheetWrap { flex:1; height:auto !important; cursor:default; }
+  #app.noten #fall { flex:none; height:clamp(120px, 24vh, 210px); }
+  #app.noten #status { top:3px; font-size:12px; }
+  #app.noten #drop { position:fixed; top:50px; bottom:0; left:0; right:0; background:var(--bg); }
+  #app.noten #drop.hidden { display:none; }
+  .nh { position:absolute; border-radius:50%; pointer-events:none; transition:background .12s;
+        background:rgba(40,140,255,.38); box-shadow:0 0 0 2px rgba(40,140,255,.55); }
+  .nh.ok { background:rgba(40,200,90,.42); box-shadow:0 0 0 2px rgba(40,200,90,.6); }
+  .nh.falsch { background:rgba(240,60,60,.40); box-shadow:0 0 0 2px rgba(240,60,60,.6); }
 </style>
 </head>
 <body>
 <div id="app">
   <div id="bar">
     <div class="grp">
-      <input type="file" id="file" accept=".mid,.midi,audio/midi,.musicxml,.xml,.mxl" multiple hidden>
-      <button id="open" title="MIDI-Datei öffnen, optional zusammen mit der MusicXML-Datei (mehrere auswählen)">Öffnen…</button>
+      <input type="file" id="file" accept=".musicxml,.xml,.mxl" hidden>
+      <button id="open" title="MusicXML-Datei öffnen (.musicxml, .xml, .mxl)">Öffnen…</button>
+      <button id="kursBtn" title="Kurs: Noten lesen lernen – Töne, Tonleitern, Intervalle, Akkorde, Bassschlüssel, beide Hände (K)">📖 Kurs</button>
       <button id="play" disabled>▶ Play</button>
       <button id="rewind" title="Zum Anfang / Schleifenanfang (Pos1)">⏮</button>
     </div>
@@ -100,6 +113,13 @@
     </div>
     <div class="grp" id="hands"></div>
     <div class="grp">
+      <span class="seg" title="Ansicht (V)">
+        <button id="viewNoten" title="Notenblatt mit Markierung der aktuellen Note – zum Notenlesen">Noten</button>
+        <button id="viewFall" title="Fallende Noten über der Tastatur">Notenfall</button>
+      </span>
+      <button id="lesenBtn" disabled title="Schritt für Schritt lesen: weiter erst nach dem richtigen Ton/Akkord (S). Geübt werden die Hände auf „nur zeigen“, sonst alle; bei aktiver Schleife nur deren Takte.">👣 Schrittweise</button>
+      <button id="wartenBtn" title="Warten beim Play: die Noten halten an jedem Ton/Akkord der geübten Hand an, bis er getroffen ist – Akkorde zusammen anschlagen (W). Geübt wird die Hand auf „nur zeigen“, sonst alle.">✋ Warten</button>
+      <button id="hilfeBtn" title="Tastenhilfe: zur aktuellen Note auch die Taste zeigen (H)">Tastenhilfe</button>
       <button id="sheetBtn" class="icon" disabled
               title="Noten anzeigen: aus / 1 System / 2 Systeme (N) – dazu die MusicXML-Datei laden">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4">
@@ -134,9 +154,9 @@
       <div id="status"></div>
       <div id="banner"></div>
       <div id="drop">
-        <div>MIDI-Datei hierher ziehen oder „Öffnen…“</div>
-        <div class="hint">Für die Notenanzeige die MusicXML-Datei gleich mit auswählen bzw. mitziehen.</div>
-        <div class="hint">Leertaste Play/Pause · ←/→ Takt zurück/vor · ↑/↓ Tempo ±5 % · L Schleife · A/B Schleifengrenzen · M Metronom · N Noten · T Lehrer · Pos1 Anfang</div>
+        <div>MusicXML-Datei hierher ziehen oder „Öffnen…“</div>
+        <div class="hint">… oder mit „📖 Kurs“ Noten lesen lernen.</div>
+        <div class="hint">Leertaste Play/Pause · ←/→ Takt zurück/vor · ↑/↓ Tempo ±5 % · L Schleife · A/B Schleifengrenzen · M Metronom · V Ansicht · S Schrittweise · W Warten · H Tastenhilfe · N Notenzeilen · T Lehrer · K Kurs · Pos1 Anfang</div>
       </div>
     </div>
   </div>
@@ -150,115 +170,8 @@
 <script>
 "use strict";
 
-/* ================================================================ MIDI parsing */
-
-function parseMidi(buf) {
-  const dv = new DataView(buf);
-  let p = 0;
-  const str = n => { let s = ""; for (let i = 0; i < n; i++) s += String.fromCharCode(dv.getUint8(p + i)); return s; };
-  if (str(4) !== "MThd") throw new Error("keine MIDI-Datei (MThd fehlt)");
-  const hlen = dv.getUint32(4);
-  const ntrk = dv.getUint16(10), division = dv.getUint16(12);
-  if (division & 0x8000) throw new Error("SMPTE-Zeitbasis wird nicht unterstützt");
-  p = 8 + hlen;
-  const notes = [], tempos = [], timesigs = [], trackNames = [];
-  let keysig = null;
-  for (let t = 0; t < ntrk && p < buf.byteLength; t++) {
-    if (str(4) !== "MTrk") throw new Error("Spur " + t + " defekt");
-    const len = dv.getUint32(p + 4);
-    let q = p + 8; const end = q + len;
-    let tick = 0, status = 0;
-    const open = new Map();   // channel*128+pitch -> [{tick, vel}]
-    const vlq = () => { let v = 0, b; do { b = dv.getUint8(q++); v = (v << 7) | (b & 0x7f); } while (b & 0x80); return v; };
-    while (q < end) {
-      tick += vlq();
-      let b = dv.getUint8(q);
-      if (b & 0x80) { status = b; q++; }          // else running status
-      const type = status & 0xf0, ch = status & 0x0f;
-      if (status === 0xff) {
-        const mt = dv.getUint8(q++); const ml = vlq(); const d = q;
-        if (mt === 0x51) tempos.push({ tick, us: (dv.getUint8(d) << 16) | (dv.getUint8(d + 1) << 8) | dv.getUint8(d + 2) });
-        else if (mt === 0x58) timesigs.push({ tick, num: dv.getUint8(d), den: 1 << dv.getUint8(d + 1) });
-        else if (mt === 0x59 && !keysig) keysig = { sf: dv.getInt8(d), minor: dv.getUint8(d + 1) === 1 };
-        else if (mt === 0x03) { let s = ""; for (let i = 0; i < ml; i++) s += String.fromCharCode(dv.getUint8(d + i)); trackNames[t] = s; }
-        q += ml;
-      } else if (status === 0xf0 || status === 0xf7) {
-        q += vlq();
-      } else if (type === 0x90 || type === 0x80) {
-        const pitch = dv.getUint8(q++), vel = dv.getUint8(q++);
-        const k = ch * 128 + pitch;
-        if (type === 0x90 && vel > 0) {
-          if (!open.has(k)) open.set(k, []);
-          open.get(k).push({ tick, vel });
-        } else {
-          const st = open.get(k);
-          if (st && st.length) { const on = st.shift(); notes.push({ track: t, ch, pitch, vel: on.vel, t0: on.tick, t1: tick }); }
-        }
-      } else if (type === 0xc0 || type === 0xd0) q += 1;
-      else q += 2;    // 0xa0 0xb0 0xe0
-    }
-    for (const [k, st] of open) for (const on of st)   // unterminated notes
-      notes.push({ track: t, ch: k >> 7, pitch: k & 127, vel: on.vel, t0: on.tick, t1: tick });
-    p = end;
-  }
-  return { tpq: division, notes, tempos, timesigs, keysig, trackNames };
-}
-
-/* Build the song model: seconds, hands, measures, beats. */
-function buildSong(m) {
-  const tempos = m.tempos.slice().sort((a, b) => a.tick - b.tick);
-  if (!tempos.length || tempos[0].tick > 0) tempos.unshift({ tick: 0, us: 500000 });
-  const segs = []; let sec = 0;
-  for (let i = 0; i < tempos.length; i++) {
-    if (i > 0) sec += (tempos[i].tick - tempos[i - 1].tick) * tempos[i - 1].us / 1e6 / m.tpq;
-    segs.push({ tick: tempos[i].tick, sec, us: tempos[i].us });
-  }
-  const t2s = tick => {
-    let lo = 0, hi = segs.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (segs[mid].tick <= tick) lo = mid; else hi = mid - 1; }
-    const s = segs[lo]; return s.sec + (tick - s.tick) * s.us / 1e6 / m.tpq;
-  };
-
-  // hands: one group per note-carrying track; single track -> per channel
-  const tracks = [...new Set(m.notes.map(n => n.track))].sort((a, b) => a - b);
-  const byChannel = tracks.length === 1;
-  const keyOf = n => byChannel ? n.ch : n.track;
-  const ids = [...new Set(m.notes.map(keyOf))].sort((a, b) => a - b);
-  const groups = ids.map((id, i) => ({
-    id, name: (!byChannel && m.trackNames[id]) || (byChannel ? "Kanal " + (id + 1) : "Spur " + (i + 1)),
-    color: PALETTE[i % PALETTE.length], mode: "play",
-  }));
-  const gi = new Map(ids.map((id, i) => [id, i]));
-  const notes = m.notes.map(n => ({ pitch: n.pitch, vel: n.vel, start: t2s(n.t0), end: t2s(n.t1),
-                                     g: gi.get(keyOf(n)) }))
-                       .filter(n => n.end > n.start)
-                       .sort((a, b) => a.start - b.start || a.pitch - b.pitch);
-  const lastTick = Math.max(0, ...m.notes.map(n => n.t1));
-
-  // measures and beats from time signatures
-  const ts = m.timesigs.slice().sort((a, b) => a.tick - b.tick);
-  if (!ts.length || ts[0].tick > 0) ts.unshift({ tick: 0, num: 4, den: 4 });
-  const measures = [], beats = [];
-  let tick = 0, cur = ts[0], j = 0;
-  while (tick < lastTick) {
-    while (j + 1 < ts.length && ts[j + 1].tick <= tick) cur = ts[++j];
-    const beatT = m.tpq * 4 / cur.den;
-    // compound meters (6/8, 9/8, 12/8): the beat is a dotted quarter
-    const per = (cur.den === 8 && cur.num % 3 === 0 && cur.num > 3) ? 3 : 1;
-    const len = cur.num * beatT;
-    measures.push({ start: t2s(tick), num: cur.num, den: cur.den });
-    for (let b = 0; b < cur.num; b += per) beats.push({ t: t2s(tick + b * beatT), down: b === 0 });
-    tick += len;
-  }
-  measures.push({ start: t2s(tick), num: 0, den: 0 });   // sentinel = end of last measure
-  groups.forEach((grp, i) => {
-    const ps = notes.filter(n => n.g === i).map(n => n.pitch);
-    grp.mean = ps.reduce((a, b) => a + b, 0) / Math.max(1, ps.length);
-  });
-  const lo = Math.min(...notes.map(n => n.pitch)), hi = Math.max(...notes.map(n => n.pitch));
-  return { notes, groups, measures, beats, duration: Math.max(...notes.map(n => n.end)),
-           flats: m.keysig ? m.keysig.sf < 0 : false, lo, hi };
-}
+/* Stückmodell: siehe musicxml.js (MusicXML ist seit 2026-12-02 das einzige
+   Eingabeformat; der frühere MIDI-Datei-Leser ist entfernt, Stand davor in git). */
 
 const PALETTE = [
   { light: "#f5b82e", dark: "#d9822b" },   // yellow  (right hand, as in the video)
@@ -402,7 +315,10 @@ const S = {
   loop: false,
   metro: false,
   finished: false,     // last play() ended by itself (end of song / all loop passes done), not by pause
-  warte: null,         // Wartemodus (Lehrer + Mikrofon): { ziel } = Songzeit, an der angehalten wird, bis weiter()
+  warte: null,         // Wartemodus (Lehrer, ✋ Warten): { ziel } = Songzeit, an der angehalten wird, bis weiter()
+  ansicht: "noten",    // "noten" (Notenblatt + Tastatur) | "fall" (Notenfall)
+  hilfe: true,         // Tastenhilfe in der Ansicht „Noten“: Taste der aktuellen Note zeigen
+  wartenAn: false,     // ✋ Warten beim Play (Objekt Warten)
 };
 const nfOverlays = [];   // (c, geo, now) => void, über die Tastatur gezeichnet (z. B. Mikrofon-Anzeige)
 
@@ -545,7 +461,7 @@ function layoutKeys() {
   const W = view.clientWidth, H = view.clientHeight;
   const whites = []; for (let p = lo; p <= hi; p++) if (!isBlack(p)) whites.push(p);
   const ww = W / whites.length, bw = ww * 0.62;
-  const kh = Math.min(ww * 5.5, H * 0.24);
+  const kh = S.ansicht === "noten" ? Math.max(20, H - 20) : Math.min(ww * 5.5, H * 0.24);   // „Noten“: nur Tastatur
   const hitY = H - kh;
   const x = {}, w = {};
   whites.forEach((p, i) => { x[p] = i * ww; w[p] = ww; });
@@ -576,6 +492,12 @@ function draw() {
   const yOf = t => g.hitY - (t - now) * pps;
   const tTop = now + g.hitY / pps;
   c.fillStyle = "#1a1a1a"; c.fillRect(0, 0, g.W, g.H);
+  const fall = S.ansicht === "fall";
+  // Ansicht „Noten“: Tasten der klingenden Noten nur beim Abspielen oder mit Tastenhilfe
+  // färben (sonst verriete die Tastatur die Lösung); beim Schrittweise-Lesen zeichnet lesen.js.
+  const faerben = fall || (!(window.Lesen && Lesen.aktiv()) && (S.hilfe || (S.playing && S.mode === "play")));
+  const active = new Map();
+  if (fall) {
 
   // octave guides at every C
   c.strokeStyle = "#2a2a2a"; c.lineWidth = 1;
@@ -606,7 +528,6 @@ function draw() {
 
   // falling notes
   const names = s.flats ? FLAT : SHARP;
-  const active = new Map();
   const first = Math.max(0, lowerBound(s.notes, now - 30, n => n.start));
   for (let i = first; i < s.notes.length; i++) {
     const n = s.notes[i]; if (n.start > tTop) break;
@@ -629,6 +550,9 @@ function draw() {
 
   // hit line
   c.fillStyle = "#b03cc8"; c.fillRect(0, g.hitY - 2, g.W, 3);
+  } else if (faerben) {
+    for (const n of aktuelleNoten(now)) active.set(n.pitch, s.groups[n.g].color);
+  }
 
   // keyboard
   for (let p = g.lo; p <= g.hi; p++) if (!isBlack(p)) {
@@ -684,36 +608,39 @@ function banner(t) { el.banner.textContent = t; el.banner.style.whiteSpace = "pr
 
 /* ================================================================ UI */
 
-/* Accepts any mix of one MIDI file and one MusicXML file (.musicxml/.xml/.mxl). */
+/* Nur MusicXML (.musicxml/.xml/.mxl); die erste passende Datei wird geladen. */
 function loadFiles(files) {
-  for (const f of files) {
-    if (/\.(musicxml|xml)$/i.test(f.name)) f.text().then(loadSheetText);
-    else if (/\.mxl$/i.test(f.name)) f.arrayBuffer().then(b => {   // OSMD unzips a binary string
-      let s = ""; const a = new Uint8Array(b);
-      for (let i = 0; i < a.length; i += 8192) s += String.fromCharCode.apply(null, a.subarray(i, i + 8192));
-      loadSheetText(s);
-    });
-    else loadMidi(f);
+  const f = files.find(f => /\.(musicxml|xml|mxl)$/i.test(f.name));
+  if (!f) {
+    alertBanner(files.some(f => /\.midi?$/i.test(f.name))
+      ? "MIDI-Dateien werden nicht mehr geladen – bitte die MusicXML-Datei nehmen" : "Bitte eine MusicXML-Datei (.musicxml, .xml, .mxl)");
+    return;
   }
+  (/\.mxl$/i.test(f.name) ? f.arrayBuffer().then(MusicXML.entpacken) : f.text())
+    .then(text => stueckLaden(text, f.name.replace(/\.(musicxml|xml|mxl)$/i, "")))
+    .catch(e => alertBanner("Fehler: " + e.message));
 }
 
-function loadMidi(file) {
-  file.arrayBuffer().then(buf => {
-    pause();
-    let song;
-    try { song = buildSong(parseMidi(buf)); } catch (e) { alertBanner("Fehler: " + e.message); return; }
-    if (!song.notes.length) { alertBanner("Keine Noten in der Datei"); return; }
-    S.song = song; S.pos = 0; ovCache = null;
-    document.title = file.name + " – Notenfall";
-    el.drop.classList.add("hidden"); el.play.disabled = false;
-    const n = song.measures.length - 1;
-    el.loopA.max = el.loopB.max = n;
-    if (+el.loopB.value > n) el.loopB.value = Math.min(n, 4);
-    buildHands();
-    layoutKeys();
-    sheet.sys = sheet.mi = -1;
-    if (window.Lehrer) Lehrer.stueckGeladen(file.name);
-  });
+/* Stück aus MusicXML-Text setzen: Spielmodell (musicxml.js) + Notenblatt (OSMD)
+   aus derselben Quelle. opt.lektion: Übung aus dem Kurs (kein Lernpfad des Lehrers). */
+function stueckLaden(text, name, opt = {}) {
+  let song;
+  try { song = MusicXML.lesen(text); } catch (e) { alertBanner("Fehler: " + e.message); return false; }
+  pause();
+  if (window.Lesen && Lesen.aktiv() && !opt.lektion) Lesen.stopp();
+  S.song = song; S.pos = 0; ovCache = null;
+  document.title = (song.titel || name) + " – Klavier";
+  el.drop.classList.add("hidden"); el.play.disabled = false; el.lesenBtn.disabled = false;
+  const n = song.measures.length - 1;
+  el.loopA.max = el.loopB.max = n;
+  if (+el.loopB.value > n) el.loopB.value = Math.min(n, 4);
+  buildHands();
+  layoutKeys();
+  sheet.sys = sheet.mi = -1;
+  sheet.zoomLektion = opt.zoom || 0;
+  loadSheetText(text);
+  if (window.Lehrer && !opt.lektion) Lehrer.stueckGeladen(name);
+  return true;
 }
 function alertBanner(t) { banner(t); setTimeout(() => banner(""), 3000); }
 
@@ -781,29 +708,50 @@ function loadSheetText(text) {
 }
 
 async function renderSheet() {
-  const show = !!(sheet.xml && sheet.lines);
+  const noten = S.ansicht === "noten";
+  const show = !!(sheet.xml && (noten || sheet.lines));
   el.sheetWrap.hidden = !show;
-  el.sheetCount.textContent = sheet.xml && sheet.lines ? String(sheet.lines) : "";
-  el.sheetBtn.classList.toggle("on", show);
+  el.sheetCount.textContent = sheet.xml && sheet.lines && !noten ? String(sheet.lines) : "";
+  el.sheetBtn.classList.toggle("on", show && !noten);
   if (!show) { resize(); return; }
   try {
     if (!sheet.osmd) sheet.osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(el.sheet, {
       autoResize: false, backend: "svg", drawTitle: false, drawSubtitle: false, drawComposer: false,
       drawLyricist: false, drawCredits: false, drawPartNames: false, drawMeasureNumbers: true });
     if (sheet.loaded !== sheet.xml) { await sheet.osmd.load(sheet.xml); sheet.loaded = sheet.xml; }
+    sheet.osmd.zoom = noten ? (sheet.zoomLektion || 1.15) : 1;   // zum Lesen etwas größer
     sheet.osmd.render();
   } catch (e) { console.warn(e); alertBanner("MusicXML nicht darstellbar: " + e.message); sheet.xml = null; renderSheet(); return; }
   sheetGeometry();
-  sheet.sys = -1; sheet.mi = -1;
+  sheet.sys = -1; sheet.mi = -1; sheet.nhSig = null;
   resize();
-  if (S.song && sheet.meas.length !== S.song.measures.length - 1)
-    alertBanner("Hinweis: MusicXML hat " + sheet.meas.length + " Takte, MIDI " + (S.song.measures.length - 1));
 }
 
 function sheetGeometry() {
   const u = 10 * sheet.osmd.zoom;
   const systems = [];
-  sheet.meas = sheet.osmd.GraphicSheet.MeasureList.map(staffs => {
+  // Notenköpfe → Note k des Spielmodells (gleiche Quelle: Takt, System, Zeit im Takt, Tonhöhe)
+  sheet.kopf = new Map(); sheet.u = u;
+  const idx = new Map();
+  if (S.song) for (const n of S.song.notes) {        // gleiche Tonhöhe zweimal (2 Stimmen) → beide Köpfe zuordnen
+    const key = n.mi + "|" + n.staff + "|" + Math.round(n.rel * 96) + "|" + n.pitch;
+    if (!idx.has(key)) idx.set(key, []);
+    idx.get(key).push(n.k);
+  }
+  sheet.meas = sheet.osmd.GraphicSheet.MeasureList.map((staffs, mi) => {
+    staffs.forEach((gm, st) => {
+      if (gm) for (const se of gm.staffEntries) {
+        const rel = Math.round(se.relInMeasureTimestamp.RealValue * 4 * 96);
+        for (const gve of se.graphicalVoiceEntries || []) for (const gn of gve.notes || []) {
+          const sn = gn.sourceNote;
+          if (!sn || !sn.Pitch || (sn.isRest && sn.isRest())) continue;
+          const ks = idx.get(mi + "|" + st + "|" + rel + "|" + (sn.halfTone + 12));
+          const p = gn.PositionAndShape.AbsolutePosition;
+          const k = ks && (ks.find(k => !sheet.kopf.has(k)) ?? ks[0]);
+          if (k !== undefined) sheet.kopf.set(k, { x: p.x * u, y: p.y * u });
+        }
+      }
+    });
     const gms = staffs.filter(Boolean);
     if (!gms.length) return null;
     // absolute box = AbsolutePosition + borders (BoundingRectangle is parent-relative)
@@ -833,29 +781,75 @@ function sheetGeometry() {
     top: i ? (ext[i - 1][1] + t) / 2 : Math.max(0, t - 40),
     bottom: i < ext.length - 1 ? (b + ext[i + 1][0]) / 2 : Math.min(H, b + 40),
   }));
-  const n = sheet.lines;
+  const n = sheet.lines || 1;
   sheet.winH = 0;
   for (let i = 0; i + n - 1 < sheet.wins.length; i++)
     sheet.winH = Math.max(sheet.winH, sheet.wins[i + n - 1].bottom - sheet.wins[i].top);
-  el.sheetWrap.style.height = Math.ceil(sheet.winH) + "px";
+  el.sheetWrap.style.height = S.ansicht === "noten" ? "" : Math.ceil(sheet.winH) + "px";
+}
+
+/* Noten, die gerade „dran“ sind: beim Schrittweise-Lesen der Zielakkord (lesen.js),
+   sonst die zur Zeit t klingenden bzw. beginnenden Noten der sichtbaren Hände –
+   im Wartemodus des Lehrers ist das der Akkord, auf den gewartet wird. */
+function aktuelleNoten(t) {
+  if (window.Lesen && Lesen.aktiv()) return Lesen.ziel().noten;
+  if (Warten.halt()) { const c = Warten.ziel(); return c ? c.noten : []; }
+  const s = S.song, r = [];
+  if (!s) return r;
+  const tt = t + 0.02;
+  for (let i = Math.max(0, lowerBound(s.notes, t - 12, n => n.start)); i < s.notes.length; i++) {
+    const n = s.notes[i]; if (n.start > tt) break;
+    if (n.end > tt && s.groups[n.g].mode !== "hide") r.push(n);
+  }
+  return r;
+}
+
+/* Halbtransparente Kreise über den Notenköpfen der aktuellen Noten. */
+const nhPool = [];
+function notenMarkieren(now) {
+  const ns = aktuelleNoten(now);
+  const zust = window.Lesen && Lesen.aktiv() ? Lesen.ziel().zustand : Warten.zustand();
+  const sig = zust + ns.map(n => n.k).join(",");
+  if (sig === sheet.nhSig) return;
+  sheet.nhSig = sig;
+  const d = 2.1 * sheet.u;                       // ≈ 2 Linienabstände
+  let i = 0;
+  for (const n of ns) {
+    const p = sheet.kopf && sheet.kopf.get(n.k); if (!p) continue;
+    let e = nhPool[i];
+    if (!e) { e = document.createElement("div"); nhPool.push(e); }
+    if (e.parentNode !== el.sheetInner) el.sheetInner.append(e);
+    e.className = "nh" + (zust ? " " + zust : "");
+    Object.assign(e.style, { display: "", width: d + "px", height: d + "px",
+      left: p.x - d / 2 + "px", top: p.y - d / 2 + "px" });
+    i++;
+  }
+  for (; i < nhPool.length; i++) nhPool[i].style.display = "none";
 }
 
 function updateSheet(now) {
   if (el.sheetWrap.hidden || !sheet.meas.length) return;
+  const noten = S.ansicht === "noten";
   const ms = S.song.measures;
-  const mi = clamp(lowerBound(ms, now + 1e-6, m => m.start), 1, ms.length - 1) - 1;
+  let mi = clamp(lowerBound(ms, now + 1e-6, m => m.start), 1, ms.length - 1) - 1;
+  if (window.Lesen && Lesen.aktiv()) mi = Lesen.ziel().mi ?? mi;
   const m = sheet.meas[Math.min(mi, sheet.meas.length - 1)];
   if (!m) return;
-  const sys = Math.min(m.sys, sheet.wins.length - sheet.lines);
+  const sys = noten ? m.sys : Math.min(m.sys, sheet.wins.length - sheet.lines);
   if (sys !== sheet.sys) {
     sheet.sys = sys;
-    el.sheetInner.style.transform = `translateY(${-sheet.wins[Math.max(0, sys)].top}px)`;
+    let top = sheet.wins[Math.max(0, sys)].top;
+    if (noten) top = Math.max(0, Math.min(top, el.sheet.scrollHeight - el.sheetWrap.clientHeight));
+    el.sheetInner.style.transform = `translateY(${-top}px)`;
   }
   if (mi !== sheet.mi) {
     sheet.mi = mi;
     Object.assign(el.hl.style, { left: m.x + "px", top: m.top - 6 + "px", width: m.w + "px", height: m.bottom - m.top + 12 + "px" });
     Object.assign(el.ph.style, { top: m.top - 6 + "px", height: m.bottom - m.top + 12 + "px" });
   }
+  // Ansicht „Noten“: statt Spielkopf-Strich die Noten selbst markieren (beim Abspielen beides)
+  el.ph.style.display = noten && !(S.playing && S.mode === "play") ? "none" : "";
+  if (noten) notenMarkieren(now); else if (sheet.nhSig) { sheet.nhSig = null; nhPool.forEach(e => e.style.display = "none"); }
   const f = clamp((now - ms[mi].start) / (ms[mi + 1].start - ms[mi].start), 0, 1);
   const p = m.pts; let k = 0;
   while (k < p.length - 2 && p[k + 1][0] <= f) k++;
@@ -896,11 +890,61 @@ for (const id of ["loopA", "loopB", "reps", "gap", "ramp", "zoom"]) el[id].addEv
 el.vol.oninput = () => { if (master) master.gain.value = el.vol.value / 100; save(); };
 el.sound.onchange = () => { if (el.sound.value === "piano") loadSamples(); save(); };
 ov.onclick = e => { if (!S.song) return; const r = ov.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * S.song.duration); };
-view.addEventListener("wheel", e => { if (!S.song || S.playing) return; e.preventDefault(); seek(S.pos - e.deltaY / +el.zoom.value); }, { passive: false });
+view.addEventListener("wheel", e => { if (!S.song || S.playing || S.ansicht === "noten") return; e.preventDefault(); seek(S.pos - e.deltaY / +el.zoom.value); }, { passive: false });
+
+/* Ansicht „Noten“ (Notenblatt + Tastatur) oder „Notenfall“. */
+function ansichtSetzen(a) {
+  S.ansicht = a === "fall" ? "fall" : "noten";
+  el.app.classList.toggle("noten", S.ansicht === "noten");
+  el.viewNoten.classList.toggle("on", S.ansicht === "noten");
+  el.viewFall.classList.toggle("on", S.ansicht === "fall");
+  el.zoom.disabled = S.ansicht === "noten";
+  renderSheet(); save();
+}
+el.viewNoten.onclick = () => ansichtSetzen("noten");
+el.viewFall.onclick = () => ansichtSetzen("fall");
+el.hilfeBtn.onclick = () => toggle(el.hilfeBtn, "hilfe");
+el.lesenBtn.onclick = () => { if (window.Lesen) Lesen.aktiv() ? Lesen.stopp() : Lesen.stueck(); };
+el.kursBtn.onclick = () => { if (window.Kurs) Kurs.panel(); };
+el.wartenBtn.onclick = () => toggle(el.wartenBtn, "wartenAn");
+
+/* Bildschirmtastatur als Eingabe (Maus/Touch): klingt sofort und zählt beim
+   Schrittweise-Lesen wie eine gedrückte Taste – zum Üben ohne angeschlossenes Klavier.
+   Gleiche Schnittstelle wie midi.js/hoeren.js (anschlaege, letzteId, jetzt). */
+const Klick = (() => {
+  const K = { ev: [], id: 0 };
+  function tasteBei(x, y) {
+    const g = geo; if (!g || y < g.hitY) return null;
+    for (let p = g.lo; p <= g.hi; p++)                 // schwarze Tasten liegen oben drauf
+      if (isBlack(p) && g.x[p] !== undefined && y < g.hitY + g.kh * 0.62 && x >= g.x[p] && x < g.x[p] + g.bw) return p;
+    for (let p = g.lo; p <= g.hi; p++) if (!isBlack(p) && x >= g.x[p] && x < g.x[p] + g.ww) return p;
+    return null;
+  }
+  view.addEventListener("pointerdown", e => {
+    const r = view.getBoundingClientRect(), p = tasteBei(e.clientX - r.left, e.clientY - r.top);
+    if (p === null) return;
+    ensureAudio(); ctx.resume();
+    playNote(p, 90, ctx.currentTime + 0.005, 0.6);
+    K.ev.push({ id: ++K.id, t: ctx.currentTime, p, vel: 90, o: 1, nb: 0, quelle: "klick" });
+    if (K.ev.length > 100) K.ev.shift();
+    K.gedrueckt = { p, bis: performance.now() + 250 };
+  });
+  return {
+    anschlaege: (ab = 0) => K.ev.filter(e => e.id > ab),
+    letzteId: () => K.id,
+    jetzt: () => ctx ? ctx.currentTime : 0,
+    hoertGerade: () => K.gedrueckt && performance.now() < K.gedrueckt.bis ? [{ p: K.gedrueckt.p, st: 1 }] : [],
+    _test: p => { ensureAudio(); K.ev.push({ id: ++K.id, t: ctx.currentTime, p, vel: 90, o: 1, nb: 0, quelle: "klick" }); },
+  };
+})();
 
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "SELECT") return;
   const k = e.key;
+  if (window.Lesen && Lesen.aktiv()) {             // Schrittweise-Lesen: → / Enter überspringt, Esc beendet
+    if (k === "ArrowRight" || k === "Enter") { e.preventDefault(); Lesen.ueberspringen(); return; }
+    if (k === "Escape" || k === " ") { e.preventDefault(); Lesen.stopp(); return; }
+  }
   if (k === " ") { e.preventDefault(); S.playing ? pause() : play(); }
   else if (k === "ArrowLeft") { e.preventDefault(); stepMeasure(-1); }
   else if (k === "ArrowRight") { e.preventDefault(); stepMeasure(1); }
@@ -913,7 +957,96 @@ document.addEventListener("keydown", e => {
   else if (k === "b" || k === "B") el.setB.onclick();
   else if ((k === "n" || k === "N") && !el.sheetBtn.disabled) el.sheetBtn.onclick();
   else if ((k === "t" || k === "T") && window.Lehrer) Lehrer.panel();
+  else if (k === "v" || k === "V") ansichtSetzen(S.ansicht === "noten" ? "fall" : "noten");
+  else if (k === "h" || k === "H") el.hilfeBtn.onclick();
+  else if (k === "w" || k === "W") el.wartenBtn.onclick();
+  else if ((k === "s" || k === "S") && !el.lesenBtn.disabled) el.lesenBtn.onclick();
+  else if ((k === "k" || k === "K") && window.Kurs) Kurs.panel();
 });
+
+/* ✋ Warten beim Play.
+   Auftrag (2026-12-02): „lass uns auch beim Play diesen Modus machen, einfach jede
+   Note anzeigen und warten bis man sie trifft. Achte auf Akkorde. Sie sollen auch
+   zusammen gedrückt werden.“
+   Wie der Wartemodus des Lehrers, aber im Tempo des Players: die Noten laufen und
+   halten am nächsten Akkord (gemeinsamer Anschlagszeitpunkt ±30 ms) der geübten
+   Hand an (S.warte), bis alle seine Töne innerhalb AKKORD_ZUSAMMEN angeschlagen
+   wurden. Wer rechtzeitig trifft, spielt ohne Halt durch. Eingabe wie beim
+   Schrittweise-Lesen: USB-MIDI > Mikrofon, Klicks zählen immer. Zurück-/Vorspringen
+   (Schleife, ←/→, Klick ins Notenblatt) setzt den Stand auf die neue Stelle. */
+const AKKORD_ZUSAMMEN = 0.35;   // s: so dicht müssen die Töne eines Akkords beieinander liegen
+const Warten = (() => {
+  const W = { eigen: false, cache: null, bis: -Infinity, seit: 0, ab: new Map(), treffer: new Map(), rot: 0, daneben: 0 };
+  const an = () => S.wartenAn && S.playing && S.song && !(window.Lehrer && Lehrer.laeuft()) && !(window.Lesen && Lesen.aktiv());
+  function quellen() {
+    const q = [];
+    if (window.Midi && Midi.aktiv()) q.push(Midi);
+    else if (window.Hoeren && Hoeren.aktiv()) q.push(Hoeren);
+    q.push(Klick);
+    return q;
+  }
+  function akkorde() {
+    const gs0 = S.song.groups.map((g, i) => i);
+    let gs = gs0.filter(i => S.song.groups[i].mode === "show");
+    if (!gs.length) gs = gs0.filter(i => S.song.groups[i].mode !== "hide");
+    const sig = gs.join();
+    if (W.cache && W.cache.song === S.song && W.cache.sig === sig) return W.cache.C;
+    const C = [];
+    for (const n of S.song.notes) {
+      if (!gs.includes(n.g)) continue;
+      const c = C[C.length - 1];
+      if (c && n.start - c.t < 0.03) { if (!c.ps.includes(n.pitch)) c.ps.push(n.pitch); c.noten.push(n); }
+      else C.push({ t: n.start, ps: [n.pitch], noten: [n] });
+    }
+    W.cache = { song: S.song, sig, C };
+    return C;
+  }
+  const ziel = () => { if (!S.song) return null; const C = akkorde(); return C[lowerBound(C, W.bis + 1e-6, c => c.t)] || null; };
+  function neuAb(t) { W.bis = t - 1e-6; W.treffer.clear(); }
+  function pruefen() {
+    if (!an()) {
+      if (W.eigen) { W.eigen = false; S.warte = null; if (S.playing && S.mode === "halt" && !(window.Lehrer && Lehrer.laeuft())) weiter(); }
+      return;
+    }
+    if (!W.eigen) {
+      W.eigen = true; W.daneben = 0; neuAb(songNow()); W.seit = ctx.currentTime - 0.3;
+      W.ab = new Map(quellen().map(Q => [Q, Q.letzteId()]));
+    }
+    const jetzt = songNow();
+    let c = ziel();
+    if (S.mode === "play" && c && jetzt > c.t + 0.06) { neuAb(jetzt); c = ziel(); }    // nach vorn gesprungen
+    else if (S.mode !== "halt" && jetzt < W.bis - 0.01) { neuAb(jetzt); c = ziel(); }  // zurück (Schleife, ←, Pos1)
+    S.warte = { ziel: c ? c.t : Infinity };
+    if (!c) return;
+    for (const Q of quellen()) {
+      if (!W.ab.has(Q)) W.ab.set(Q, Q.letzteId());
+      const mik = Q === window.Hoeren;
+      for (const e of Q.anschlaege(W.ab.get(Q))) {
+        W.ab.set(Q, e.id);
+        if (e.t < W.seit) continue;
+        if (c.ps.includes(e.p)) {
+          if (mik && !(e.o > 1.2 * e.nb || c.ps.includes(e.p - 1) || c.ps.includes(e.p + 1))) continue;   // Obertöne
+          W.treffer.set(e.p, e.t);
+        } else if (!mik) { W.daneben++; W.rot = performance.now() + 450; }
+      }
+    }
+    // Akkord: nur Anschläge zählen, die höchstens AKKORD_ZUSAMMEN vor dem jüngsten liegen
+    const neu = Math.max(-1, ...W.treffer.values());
+    for (const [p, t] of W.treffer) if (neu - t > AKKORD_ZUSAMMEN || !c.ps.includes(p)) W.treffer.delete(p);
+    if (c.ps.every(p => W.treffer.has(p))) {
+      W.bis = c.t; W.treffer.clear(); W.seit = neu + 0.01;    // der nächste Akkord braucht neue Anschläge
+      const n = ziel(); S.warte = { ziel: n ? n.t : Infinity };
+      if (S.mode === "halt") weiter();
+    }
+  }
+  setInterval(pruefen, 15);
+  return {
+    halt: () => W.eigen && S.playing && S.mode === "halt",
+    ziel,
+    zustand: () => W.eigen && performance.now() < W.rot ? "falsch" : "",
+    daneben: () => W.daneben,
+  };
+})();
 
 // drag & drop anywhere
 document.addEventListener("dragover", e => { e.preventDefault(); el.drop.classList.add("over"); });
@@ -924,7 +1057,7 @@ document.addEventListener("drop", e => { e.preventDefault(); el.drop.classList.r
 // settings persist between sessions
 const SETTINGS = ["speed", "loopA", "loopB", "reps", "gap", "ramp", "vol", "zoom", "sound"];
 function save() {
-  const o = { loop: S.loop, metro: S.metro, sheetLines: sheet.lines };
+  const o = { loop: S.loop, metro: S.metro, sheetLines: sheet.lines, ansicht: S.ansicht, hilfe: S.hilfe, warten: S.wartenAn };
   for (const id of SETTINGS) o[id] = el[id].value;
   try { localStorage.setItem("notenfall", JSON.stringify(o)); } catch (e) {}
 }
@@ -935,6 +1068,9 @@ function restore() {
   el.speedVal.textContent = el.speed.value + " %"; S.speed = el.speed.value / 100;
   S.loop = !!o.loop; S.metro = !!o.metro;
   if (o.sheetLines !== undefined) sheet.lines = o.sheetLines;
+  if (o.ansicht) S.ansicht = o.ansicht;
+  if (o.hilfe !== undefined) S.hilfe = !!o.hilfe;
+  S.wartenAn = !!o.warten;
   el.loop.classList.toggle("on", S.loop); el.metro.classList.toggle("on", S.metro);
   if (el.sound.value === "piano") el.sound.value = "synth";   // samples need a click (audio unlock)
 }
@@ -944,13 +1080,18 @@ window.addEventListener("resize", () => {
   resize();
   // the score must be re-laid out for the new width (debounced: rendering is slow)
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (sheet.xml && sheet.lines) renderSheet(); }, 300);
+  resizeTimer = setTimeout(() => { if (sheet.xml && (sheet.lines || S.ansicht === "noten")) renderSheet(); }, 300);
 });
-restore(); resize();
+restore(); ansichtSetzen(S.ansicht); el.hilfeBtn.classList.toggle("on", S.hilfe); el.wartenBtn.classList.toggle("on", S.wartenAn); resize();
 setInterval(tick, 25);
 requestAnimationFrame(draw);
 </script>
+<script src="musicxml.js"></script>
 <script src="hoeren.js"></script>
+<script src="midi.js"></script>
 <script src="lehrer.js"></script>
+<script src="lesen.js"></script>
+<script src="uebungen.js"></script>
+<script src="kurs.js"></script>
 </body>
 </html>

@@ -185,7 +185,7 @@ def write_musicxml(path: str, q: list[QNote], meas: list[Measure], divisions: in
     w("<identification><encoding><software>fallnotes</software></encoding></identification>")
     w('<part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>')
     w('<part id="P1">')
-    prev_meter, prev_bpm = None, None
+    prev_meter, prev_bpm, shown_bpm = None, None, None
     for mi, m in enumerate(meas):
         m0, m1 = m.start, m.start + m.length
         w(f'<measure number="{mi + 1}">')
@@ -201,11 +201,17 @@ def write_musicxml(path: str, q: list[QNote], meas: list[Measure], divisions: in
             attrs.append('<clef number="2"><sign>F</sign><line>4</line></clef>')
         if attrs:
             w("<attributes>" + "".join(attrs) + "</attributes>")
-        if prev_bpm is None or abs(m.bpm - prev_bpm) / prev_bpm > 0.04:
-            bpm = round(m.bpm)
-            w('<direction placement="above"><direction-type><metronome>'
-              f'<beat-unit>quarter</beat-unit><per-minute>{bpm}</per-minute>'
-              f'</metronome></direction-type><sound tempo="{bpm}"/></direction>')
+        # The player reads only MusicXML since 2026-12-02 ("MIDI als Laden aus Datei - das weg,
+        # nur MusicXML bleibt"), so every measured tempo goes into <sound tempo> (playback
+        # follows the video like the MIDI file); the printed metronome mark only on >4 % change.
+        if prev_bpm is None or abs(m.bpm - prev_bpm) > 1e-3:
+            mark = shown_bpm is None or abs(m.bpm - shown_bpm) / shown_bpm > 0.04
+            if mark:
+                shown_bpm = m.bpm
+            w('<direction placement="above">'
+              + (f'<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{round(m.bpm)}</per-minute>'
+                 '</metronome></direction-type>' if mark else '<direction-type><words/></direction-type>')
+              + f'<sound tempo="{m.bpm:.3f}"/></direction>')
             prev_bpm = m.bpm
         prev_meter = m.meter
 

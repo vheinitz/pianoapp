@@ -28,6 +28,17 @@
         Messung; „zu schwer“ führt zurück ins Erarbeiten.
    Lange Ansagen nur beim ersten Mal in einer Sitzung, danach Stichworte.
 
+   Automatisch weiter (2026-12-02): „die Anzeige Selbsteinschätzung – Dialog verdeckt
+   die Noten. Jedes Mal zu klicken lenkt zu stark ab. Brauche einen Modus, wo bei
+   MIDI zumindest nach eingestellter Anzahl von Wiederholungen pro Takt es automatisch
+   weiter geht. Mit Tasten Pfeil links rechts geht man Takt zurück und vor.“
+   Darum: Einstellung „auto“ – statt der Frage entscheidet die Messung (Vorschlag);
+   spätestens nach „wiederholungen“ Durchgängen je Phase geht es weiter (im Tempo dann
+   mit Vermerk „ungenau“, sofern gemessen wurde). ←/→ = vorige/nächste Übung im
+   Lernpfad (eine Übung ist ein Takt bzw. eine Taktgruppe je Hand); Akkord
+   überspringen im Wartemodus nur noch mit Enter. Die Lehrer-Anzeige steht im
+   Seitenpanel statt über den Noten; nur bei geschlossenem Panel klein in der Ecke.
+
    Datenmodell (localStorage "notenfall.lehrer", gleich dem Export-JSON):
      {
        version: 1,
@@ -37,19 +48,23 @@
          lernende, stueck,                   //   Fremdschlüssel
          einstellungen: { …DEFAULTS },       //   erzeugen den Lernpfad (Vorgabe)
          position: <übungs-schlüssel>|null,  //   Lernstand: wo man steht
-         stand: { <übungs-schlüssel>: { begonnen, erarbeitet, fertig } },
+         stand: { <übungs-schlüssel>: { begonnen, erarbeitet, fertig, ungenau? } },
        }],
        versuche:    [{ zeit, lernende, stueck, uebung, takte:[a,b], hand,
                        phase: "erarbeiten"|"tempo", tempo (%, nur „tempo“),
-                       ergebnis: "sauber"|"nochmal"|"zu schwer" (tempo) | "sitzt"|"nochmal" (erarbeiten),
+                       ergebnis: "sauber"|"nochmal"|"zu schwer"|"weiter" (tempo) | "sitzt"|"nochmal" (erarbeiten),
+                       auto?: true (Ergebnis automatisch entschieden, nicht selbst eingeschätzt),
                        messung?: { quelle: "mikrofon", erkannt, erwartet, quote,
                                    timingMs, latenzMs, fehlend: { <takt>: anzahl } }          (tempo)
-                               | { quelle: "mikrofon", modus: "warten", schritte,
-                                   uebersprungen, warteMedianS }                              (erarbeiten) }],
+                               | { quelle: "midi", erkannt, erwartet, quote, timingMs,
+                                   versatzMs (+ = zu spät), falsch, fehlend }                 (tempo)
+                               | { quelle: "mikrofon"|"midi", modus: "warten", schritte,
+                                   uebersprungen, daneben? (nur midi), warteMedianS }         (erarbeiten) }],
        aktiv: <lernende-id>
      }
-   Das Mikrofon ist eine Geräte-Einstellung (localStorage "notenfall.mikrofon",
-   gemessene Latenz in "notenfall.mikrofon.latenz"),
+   Mikrofon und MIDI sind Geräte-Einstellungen (localStorage "notenfall.mikrofon",
+   gemessene Latenz in "notenfall.mikrofon.latenz", "notenfall.midi"); ist beides an,
+   gilt MIDI (exakt),
    kein Lernstand – es wandert nicht mit Export/Import auf ein anderes Gerät.
    Ein Versuch ist bewusst wie eine xAPI-Aussage gebaut (Akteur – Verb – Objekt –
    Ergebnis), damit später gemessene Ergebnisse (USB-MIDI, Mikrofon) dieselbe
@@ -71,6 +86,8 @@ const Lehrer = (() => {
     metronom: true,      // Metronom beim Nachspielen
     andereHand: "aus",   // bei Hände getrennt: andere Hand "aus" | "hören"
     sprache: true,       // Ansagen vorlesen
+    auto: false,         // automatisch weiter statt Selbsteinschätzung
+    wiederholungen: 3,   // höchstens so viele Durchgänge je Phase, dann weiter
   };
   const HAND_TEXT = { R: "rechte Hand", L: "linke Hand", RL: "beide Hände" };
   const HAND_KURZ = { R: "R", L: "L", RL: "R+L" };
@@ -97,12 +114,15 @@ const Lehrer = (() => {
     return D.lernende.find(l => l.id === D.aktiv);
   }
 
-  /* Stück = Fingerabdruck der Noten (Dateiname kann sich ändern). FNV-1a. */
+  /* Stück = Fingerabdruck der Noten (Dateiname kann sich ändern). FNV-1a.
+     Seit 2026-12-02 aus der Lage im Notentext (n.q, Viertel) statt Sekunden:
+     MusicXML ist jetzt die Quelle, und das Tempo soll den Fingerabdruck nicht ändern.
+     Alter Lernstand (aus MIDI-Dateien) wird beim Laden über Titel + Taktzahl übernommen. */
   let stueckId = null;
   function fingerabdruck(song) {
     let h = 0x811c9dc5;
     for (const n of song.notes) {
-      const v = n.pitch * 1000003 + Math.round(n.start * 100);
+      const v = n.pitch * 1000003 + Math.round((n.q ?? n.start) * 48);
       h = Math.imul(h ^ (v & 0xffff), 16777619); h = Math.imul(h ^ (v >>> 16), 16777619);
     }
     return (h >>> 0).toString(16) + "-" + song.notes.length;
@@ -178,7 +198,8 @@ const Lehrer = (() => {
   /* ------------------------------------------------------------ Ablauf */
   const T = { lauf: null, zustand: "aus", snapshot: null, antwort: null,
               orig: null,            // das geladene Stück; S.song ist beim Erarbeiten ein Schritt-Song davon
-              warten: null,          // laufender Wartemodus (→ überspringt)
+              warten: null,          // laufender Wartemodus (Enter überspringt)
+              sprung: null,          // Übungsschlüssel nach ←/→ bzw. Klick: auch wenn schon fertig
               erklaert: new Set() }; // in dieser Sitzung schon lang angesagt
   const laeuft = () => !!T.lauf;
 
@@ -190,8 +211,8 @@ const Lehrer = (() => {
     }, 50);
   });
 
-  function sprich(text, tok, E) {
-    coach(text);
+  function sprich(text, tok, E, info) {
+    coach(text, null, null, info);
     if (!E.sprache || !window.speechSynthesis) return warte(Math.max(1200, text.length * 55), tok);
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -284,16 +305,16 @@ const Lehrer = (() => {
 
   /* Wartemodus: Akkorde = Anschlagszeitpunkte der Übung (im Schritt-Song).
      Der Player hält bei S.warte.ziel an; ein Akkord gilt, wenn jeder seiner Töne
-     seit dem vorigen Akkord einen Anschlag hatte, der stärker ist als auf den
-     Nachbarhalbtönen (außer diese sind selbst im Akkord). → / Enter überspringt. */
-  function warten(ex) {
+     seit dem vorigen Akkord einen Anschlag hatte – alle innerhalb AKKORD_ZUSAMMEN (notenfall.html) –, der stärker ist als auf den
+     Nachbarhalbtönen (außer diese sind selbst im Akkord). Enter überspringt (←/→ wechselt seit 2026-12-02 die Übung). */
+  function warten(ex, Q) {               // Q = Eingabe: Midi oder Hoeren (gleiche Schnittstelle)
     const C = [];
-    const W = { C, k: 0, ab: 0, ok: new Set(), seit: 0, uebersprungen: 0, warte: [], halt: null };
+    const W = { C, k: 0, ab: 0, ok: new Map(), seit: 0, uebersprungen: 0, daneben: 0, warte: [], halt: null };
     const ziel = () => { S.warte = { ziel: W.k < C.length ? C[W.k].t : Infinity }; };
     const fertig = () => {
       if (W.halt !== null) W.warte.push(ctx.currentTime - W.halt);
       for (const n of C[W.k].ns) n.mark = n.mark || "ok";
-      W.k++; W.ok = new Set(); W.halt = null; ziel(); weiter();
+      W.k++; W.ok = new Map(); W.halt = null; ziel(); weiter();
     };
     W.vorbereiten = () => {              // erst hier: S.song ist jetzt der Schritt-Song
       const ms = S.song.measures, t0 = ms[ex.a - 1].start, t1 = ms[ex.b].start;
@@ -302,39 +323,55 @@ const Lehrer = (() => {
         const c = C[C.length - 1];
         if (c && n.start - c.t < 0.01) { c.ps.add(n.pitch); c.ns.push(n); } else C.push({ t: n.start, ps: new Set([n.pitch]), ns: [n] });
       }
-      W.ab = Hoeren.letzteId(); ziel();
+      W.ab = Q.letzteId(); ziel();
     };
     W.pruefen = () => {
       if (W.k >= C.length) return;
       if (S.mode === "halt" && W.halt === null) W.halt = ctx.currentTime;
       const c = C[W.k];
-      for (const e of Hoeren.anschlaege(W.ab)) {
+      for (const e of Q.anschlaege(W.ab)) {
         W.ab = e.id;
-        if (e.t < W.seit || !c.ps.has(e.p)) continue;
+        if (e.t < W.seit) continue;
+        if (!c.ps.has(e.p)) { if (Q === window.Midi) W.daneben++; continue; }   // Mikrofon: Obertöne wären „daneben“
         if (e.o > 1.2 * e.nb || c.ps.has(e.p - 1) || c.ps.has(e.p + 1)) {
-          W.ok.add(e.p);
+          W.ok.set(e.p, e.t);
           for (const n of c.ns) if (n.pitch === e.p) n.mark = "ok";
         }
       }
-      if ([...c.ps].every(p => W.ok.has(p))) { W.seit = Hoeren.jetzt() - 0.02; fertig(); }
+      // Akkord zusammen anschlagen (2026-12-02, „sie sollen auch zusammen gedrückt werden“)
+      const neu = Math.max(-1, ...W.ok.values());
+      for (const [p, t] of W.ok) if (neu - t > AKKORD_ZUSAMMEN) { W.ok.delete(p); for (const n of c.ns) if (n.pitch === p) n.mark = null; }
+      if ([...c.ps].every(p => W.ok.has(p))) { W.seit = Q.jetzt() - 0.02; fertig(); }
     };
-    W.ueberspringen = () => { if (W.k < C.length) { W.uebersprungen++; W.seit = Hoeren.jetzt(); fertig(); } };
+    W.ueberspringen = () => { if (W.k < C.length) { W.uebersprungen++; W.seit = Q.jetzt(); fertig(); } };
     W.ergebnis = () => {
       const w = W.warte.slice().sort((a, b) => a - b);
-      return { quelle: "mikrofon", modus: "warten", schritte: C.length, uebersprungen: W.uebersprungen,
-               warteMedianS: w.length ? +w[w.length >> 1].toFixed(2) : 0 };
+      const m = { quelle: Q === window.Midi ? "midi" : "mikrofon", modus: "warten", schritte: C.length,
+                  uebersprungen: W.uebersprungen, warteMedianS: w.length ? +w[w.length >> 1].toFixed(2) : 0 };
+      if (Q === window.Midi) m.daneben = W.daneben;
+      return m;
     };
     return W;
   }
 
   /* Vorschlag aus der Messung; die Entscheidung bleibt bei der/dem Lernenden. */
-  const vorschlag = m => !m ? null : m.quote >= 0.9 ? "sauber" : m.quote >= 0.7 ? "nochmal" : "zu schwer";
+  // MIDI meldet auch falsche Töne: mehr als 10 % daneben ist nicht „sauber“
+  const vorschlag = m => !m ? null : m.quote >= 0.9 && (m.falsch || 0) <= 0.1 * m.erwartet ? "sauber"
+                                   : m.quote >= 0.7 ? "nochmal" : "zu schwer";
   function messInfo(m) {
     if (!m) return "";
     const f = Object.entries(m.fehlend).sort((a, b) => b[1] - a[1]).slice(0, 3)
       .map(([t, k]) => "Takt " + t + (k > 1 ? " (" + k + ")" : "")).join(", ");
-    return `🎤 ${m.erkannt} / ${m.erwartet} Töne gehört (${Math.round(100 * m.quote)} %)` +
-           (f ? " · fehlend: " + f : "") + (m.timingMs !== null ? ` · Timing ±${m.timingMs} ms` : "");
+    const midi = m.quelle === "midi";
+    return `${midi ? "🎹" : "🎤"} ${m.erkannt} / ${m.erwartet} Töne ${midi ? "getroffen" : "gehört"} (${Math.round(100 * m.quote)} %)` +
+           (f ? " · fehlend: " + f : "") + (midi ? ` · ${m.falsch} falsch` : "") +
+           (m.timingMs !== null ? ` · Timing ±${m.timingMs} ms` : "") +
+           (midi && m.versatzMs !== null && Math.abs(m.versatzMs) >= 30 ? ` · im Mittel ${Math.abs(m.versatzMs)} ms zu ${m.versatzMs > 0 ? "spät" : "früh"}` : "");
+  }
+  function erarbInfo(m) {
+    if (!m) return "";
+    return `${m.quelle === "midi" ? "🎹" : "🎤"} ${m.schritte} Schritte · ${m.uebersprungen} übersprungen` +
+           (m.daneben !== undefined ? ` · ${m.daneben} daneben` : "") + ` · Warten im Mittel ${m.warteMedianS.toFixed(1)} s`;
   }
 
   const KN_TEMPO = [
@@ -354,9 +391,16 @@ const Lehrer = (() => {
     });
   }
 
-  function versuch(E, ex, phase, tempo, ergebnis, messung) {
+  /* Automatisch weiter: Ergebnis ansagen und anzeigen (ohne Knöpfe), kurz warten. */
+  async function bericht(tok, text, info, C) {
+    await sprich(text, tok, C, info);
+    await warte(1000 * C.pause, tok);
+  }
+
+  function versuch(E, ex, phase, tempo, ergebnis, messung, auto) {
     const v = { zeit: new Date().toISOString(), lernende: E.lernende, stueck: E.stueck, uebung: ex.key,
                 takte: [ex.a, ex.b], hand: ex.hand, phase, ergebnis };
+    if (auto) v.auto = true;
     if (tempo !== null) v.tempo = tempo;
     if (messung) v.messung = messung;
     D.versuche.push(v);
@@ -393,6 +437,18 @@ const Lehrer = (() => {
     return { quelle: "mikrofon", erkannt: r.erkannt, erwartet: r.erwartet, quote: +r.quote.toFixed(3),
              timingMs: r.timing === null ? null : Math.round(1000 * r.timing), latenzMs: Math.round(1000 * r.lag), fehlend };
   }
+  /* MIDI-Anschläge des Durchgangs gegen die Partitur: exakt, ohne Latenzschätzung. */
+  function messenMidi(ex, events) {
+    const ms = S.song.measures, t0 = ms[ex.a - 1].start, t1 = ms[ex.b].start;
+    const erwartet = S.song.notes.filter(n => ex.groups.includes(n.g) && n.start >= t0 - 1e-6 && n.start < t1 - 1e-6)
+      .map(n => ({ p: n.pitch, t: S.anchor.ctx + (n.start - S.anchor.song) / S.speed, takt: lowerBound(ms, n.start + 1e-6, m => m.start), ref: n }));
+    const r = Midi.auswerten(events, erwartet, { tol: Math.min(0.3, 0.15 / Math.max(S.speed, 0.4)) });
+    const fehlend = {};
+    for (const n of r.notes) { n.ref.mark = n.hit ? "ok" : "fehlt"; if (!n.hit) fehlend[n.takt] = (fehlend[n.takt] || 0) + 1; }
+    const ms_ = v => v === null ? null : Math.round(1000 * v);
+    return { quelle: "midi", erkannt: r.erkannt, erwartet: r.erwartet, quote: +r.quote.toFixed(3),
+             timingMs: ms_(r.timing), versatzMs: ms_(r.versatz), falsch: r.falsch, fehlend };
+  }
   const markierungenLoeschen = () => { for (const s of [S.song, T.orig]) if (s) for (const n of s.notes) n.mark = null; };
 
   /* Ansage: lang beim ersten Mal in dieser Sitzung, danach das Stichwort. */
@@ -401,6 +457,10 @@ const Lehrer = (() => {
     return sprich(erst ? lang : kurz, tok, C);
   }
   const mikBereit = () => mikrofonGewuenscht() && window.Hoeren && Hoeren.aktiv();
+  const midiGewuenscht = () => { try { return localStorage.getItem("notenfall.midi") === "1"; } catch (e) { return false; } };
+  const midiBereit = () => midiGewuenscht() && window.Midi && Midi.aktiv();
+  /* Eingabe für Wartemodus/Messung/Anzeige: MIDI vor Mikrofon (MIDI ist exakt). */
+  const eingabe = () => midiBereit() ? Midi : mikBereit() ? Hoeren : null;
 
   async function ueben(tok, ex, i, total, E) {
     const C = E.einstellungen;
@@ -419,51 +479,74 @@ const Lehrer = (() => {
     }
     st.begonnen = true; speichern();
 
+    const N = Math.max(1, C.wiederholungen | 0);
+    const TASTEN = "←/→: Übung zurück/vor";
+    let nErarb = 0, nTempo = 0;
     for (;;) {
       if (!st.erarbeitet) {
-        const mik = mikBereit();
-        phase(mik ? "Erarbeiten · Wartemodus" : "Erarbeiten · " + C.schritt + " s je Ton");
-        await ansage(mik ? "warten" : "schritt",
-          mik ? "Jetzt die Töne finden, Tempo ist egal. Die Noten warten, bis ich den richtigen Ton höre. Pfeil rechts überspringt."
+        const Q = eingabe(), mik = !!Q;
+        phase((mik ? "Erarbeiten · Wartemodus" : "Erarbeiten · " + C.schritt + " s je Ton") +
+              (C.auto ? ` · ${nErarb + 1}/${N}` : ""));
+        if (!C.auto || nErarb === 0) await ansage(mik ? "warten" : "schritt",
+          mik ? `Jetzt die Töne finden, Tempo ist egal. Die Noten warten, bis ich den richtigen Ton ${Q === window.Midi ? "bekomme" : "höre"}. Enter überspringt einen Akkord.`
               : `Jetzt die Töne finden, Tempo ist egal. Jeder Ton bleibt ${C.schritt} Sekunden. Spiel einfach mit.`,
           "Töne finden.", tok, C);
         let W = null;
-        if (mik) { W = warten(ex); T.warten = W; }
+        if (mik) { W = warten(ex, Q); T.warten = W; }
         coach(mik ? "Töne finden – ich warte auf dich" : "Töne finden", null, null,
-              mik ? "→ / Enter: Akkord überspringen" : "");
+              mik ? "Enter: Akkord überspringen · " + TASTEN : TASTEN);
         await durchgaenge(tok, ex, 100, 1, "show", C, false,
                           { schritt: mik ? C.schrittWarten : C.schritt, warte: W });
         const m = W ? W.ergebnis() : null;
-        const info = m ? `🎤 ${m.schritte} Schritte · ${m.uebersprungen} übersprungen · Warten im Mittel ${m.warteMedianS.toFixed(1)} s` : "";
-        const vor = m ? (m.uebersprungen === 0 && m.warteMedianS < 1.5 ? "sitzt" : "nochmal") : null;
-        const r = await frage(tok, "Sitzen Töne und Finger?", KN_ERARB, info, vor);
-        versuch(E, ex, "erarbeiten", null, r, m || undefined);
+        const info = erarbInfo(m);
+        const vor = m ? (m.uebersprungen === 0 && (m.daneben || 0) <= 0.1 * m.schritte && m.warteMedianS < 1.5 ? "sitzt" : "nochmal") : null;
+        nErarb++;
+        let r;
+        if (C.auto) {
+          r = vor === "sitzt" || nErarb >= N ? "sitzt" : "nochmal";
+          await bericht(tok, r === "nochmal" ? `Noch einmal, ${nErarb + 1} von ${N}.`
+                             : vor === "sitzt" ? "Sitzt. Jetzt im Tempo." : "Weiter im Tempo.", info, C);
+        } else r = await frage(tok, "Sitzen Töne und Finger?", KN_ERARB, info, vor);
+        versuch(E, ex, "erarbeiten", null, r, m || undefined, C.auto);
         if (r === "sitzt") { st.erarbeitet = true; speichern(); markiere(); }
         else { speichern(); continue; }
       }
 
-      phase("Im Tempo · " + C.zielTempo + " %");
-      const mik = mikBereit();
-      await ansage("tempo", `Jetzt im Tempo, ${C.zielTempo} Prozent. Die Noten laufen stumm mit.` + (mik ? " Ich höre zu." : ""),
+      phase("Im Tempo · " + C.zielTempo + " %" + (C.auto ? ` · ${nTempo + 1}/${N}` : ""));
+      const Q = eingabe(), mik = Q === window.Hoeren;
+      if (C.auto && nTempo > 0) coach("Im Tempo", null, null, TASTEN);
+      else await ansage("tempo", `Jetzt im Tempo, ${C.zielTempo} Prozent. Die Noten laufen stumm mit.` + (Q ? " Ich höre zu." : ""),
                    "Im Tempo.", tok, C);
       let rec = null, messung = null;
-      if (mik) Hoeren.start();
-      // Metronom aus, solange das Mikrofon zuhört: jeder Klick wäre ein „Anschlag“
+      if (Q) Q.start();
+      // Metronom aus, solange das Mikrofon zuhört: jeder Klick wäre ein „Anschlag“ (MIDI stört er nicht)
       try { await durchgaenge(tok, ex, C.zielTempo, 1, "show", C, C.metronom && !mik); }
-      finally { if (mik) rec = Hoeren.stopp(); }
+      finally { if (Q) rec = Q.stopp(); }
       if (rec) {
         phase("Auswertung"); coach("Ich werte aus …");
         await warte(30, tok);                       // Anzeige zeichnen lassen, dann rechnen
-        try { messung = messen(ex, rec); } catch (e) { console.warn(e); }
-        if (messung) await sprich(`${messung.erkannt} von ${messung.erwartet}.`, tok, C);
+        try { messung = mik ? messen(ex, rec) : messenMidi(ex, rec); } catch (e) { console.warn(e); }
+        if (messung && !C.auto) await sprich(`${messung.erkannt} von ${messung.erwartet}.` +
+                                  (messung.falsch ? ` ${messung.falsch} falsch.` : ""), tok, C);
       }
-      const r = await frage(tok, "Wie lief es?", KN_TEMPO, messInfo(messung), vorschlag(messung));
-      versuch(E, ex, "tempo", C.zielTempo, r, messung);
-      if (r === "sauber") { st.fertig = true; speichern(); markiere(); break; }
+      nTempo++;
+      let r;
+      if (C.auto) {
+        r = vorschlag(messung) === "sauber" ? "sauber" : nTempo >= N ? "weiter" : "nochmal";
+        const zahl = messung ? `${messung.erkannt} von ${messung.erwartet}` + (messung.falsch ? `, ${messung.falsch} falsch. ` : ". ") : "";
+        await bericht(tok, zahl + (r === "sauber" ? "Sauber, weiter." : r === "weiter" ? "Weiter zur nächsten Übung."
+                                                   : `Noch einmal, ${nTempo + 1} von ${N}.`), messInfo(messung), C);
+      } else r = await frage(tok, "Wie lief es?", KN_TEMPO, messInfo(messung), vorschlag(messung));
+      versuch(E, ex, "tempo", C.zielTempo, r, messung, C.auto);
+      if (r === "sauber" || r === "weiter") {
+        st.fertig = true;
+        if (r === "weiter" && messung) st.ungenau = true; else delete st.ungenau;   // ohne Messung weiß es niemand
+        speichern(); markiere(); break;
+      }
       if (r === "zu schwer") { st.erarbeitet = false; speichern(); markiere(); }
       else speichern();
     }
-    await sprich("Geschafft.", tok, C);
+    if (!C.auto) await sprich("Geschafft.", tok, C);
   }
 
   async function lauf(tok) {
@@ -471,7 +554,8 @@ const Lehrer = (() => {
       for (;;) {
         const E = eintrag(), P = lernpfad(S.song, E.einstellungen);
         let i = P.findIndex(x => x.key === E.position);
-        if (i < 0 || (E.stand[P[i].key] || {}).fertig) {
+        const gesprungen = i >= 0 && T.sprung === E.position; T.sprung = null;
+        if (!gesprungen && (i < 0 || (E.stand[P[i].key] || {}).fertig)) {
           const j = P.findIndex((x, k) => k > i && !(E.stand[x.key] || {}).fertig);
           i = j >= 0 ? j : P.findIndex(x => !(E.stand[x.key] || {}).fertig);
         }
@@ -492,8 +576,14 @@ const Lehrer = (() => {
   }
 
   async function start() {
-    if (!S.song) { alertBanner("Erst eine MIDI-Datei laden"); return; }
-    if (mikrofonGewuenscht() && window.Hoeren && !Hoeren.aktiv()) {
+    if (!S.song) { alertBanner("Erst ein Stück (MusicXML) laden"); return; }
+    if (S.song.lektion) { alertBanner("Gerade ist eine Kurs-Übung geladen – erst ein Stück laden"); return; }
+    if (window.Lesen && Lesen.aktiv()) Lesen.stopp();
+    if (midiGewuenscht() && window.Midi) {
+      try { await Midi.bereit(); } catch (e) { alertBanner("MIDI: " + e.message); }
+      midiZeigen();
+    }
+    if (mikrofonGewuenscht() && !midiBereit() && window.Hoeren && !Hoeren.aktiv()) {
       try { await Hoeren.bereit(); } catch (e) { alertBanner("Mikrofon: " + e.message); }
       mikZeigen();
     }
@@ -508,8 +598,24 @@ const Lehrer = (() => {
     const tok = {}; T.lauf = tok; T.zustand = "läuft"; knoepfe();
     lauf(tok);
   }
+  /* ←/→ bzw. Klick im Lernpfad: andere Übung. Läuft der Lehrer, beginnt sie sofort
+     (auch eine schon fertige – zum Wiederholen); der alte Lauf bricht über das Token ab. */
+  function springen(ziel) {
+    const E = eintrag(); if (!E) return;
+    const P = lernpfad(T.orig || S.song, E.einstellungen);
+    if (!P.length) return;
+    const i = typeof ziel === "string" ? P.findIndex(x => x.key === ziel)
+            : clamp(P.findIndex(x => x.key === E.position) + ziel, 0, P.length - 1);
+    if (i < 0) return;
+    E.position = P[i].key; speichern(); markiere();
+    if (T.zustand === "aus") return;
+    T.sprung = P[i].key; T.antwort = null; T.warten = null; S.warte = null;
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    pause(); markierungenLoeschen();
+    fortsetzen();
+  }
   function stopp() {
-    T.lauf = null; T.antwort = null; T.zustand = "aus"; T.warten = null; S.warte = null;
+    T.lauf = null; T.sprung = null; T.antwort = null; T.zustand = "aus"; T.warten = null; S.warte = null;
     if (window.speechSynthesis) speechSynthesis.cancel();
     pause();
     if (S.song && S.song.schritt && T.orig) { S.pos = 0; S.song = T.orig; }
@@ -558,6 +664,18 @@ const Lehrer = (() => {
   #coach .bt button { font-size:16px; padding:6px 14px; }
   #coach .bt button.vorschlag { border-color:var(--acc); box-shadow:0 0 0 2px var(--acc); }
   #coach .in { color:#cfcfcf; font-size:14px; }
+  /* im Seitenpanel: verdeckt keine Noten */
+  #lehrer #coach { position:static; transform:none; max-width:none; padding:8px 10px; box-shadow:none;
+                   background:#1c1c1c; border-color:var(--acc); }
+  #lehrer #coach .tx { font-size:17px; }
+  #lehrer #coach .in { font-size:12px; }
+  #lehrer #coach .bt { flex-wrap:wrap; }
+  #lehrer #coach .bt button { font-size:14px; padding:5px 10px; }
+  /* Panel zu: klein in der rechten unteren Ecke */
+  #coach.ecke { left:auto; right:8px; top:auto; bottom:8px; transform:none; max-width:280px; padding:6px 10px; z-index:5; }
+  #coach.ecke .tx { font-size:14px; }
+  #coach.ecke .in { font-size:11px; }
+  #coach.ecke .bt button { font-size:13px; padding:4px 8px; }
   #lPegel { flex:1; height:6px; background:#333; border-radius:3px; overflow:hidden; }
   #lPegel > div { height:100%; width:0; background:#4fb8a0; transition:width .1s; }`;
   document.head.append(css);
@@ -572,9 +690,15 @@ const Lehrer = (() => {
     <div class="row"><div class="bar"><div id="lBar" style="width:0"></div></div><span id="lZahl" class="lbl"></span></div>
     <div class="row"><button id="lStart">▶ Üben</button><button id="lStopp" disabled>■ Beenden</button>
       <span id="lZustand" class="lbl"></span></div>
+    <div class="row" title="Statt der Selbsteinschätzung entscheidet die Messung (USB-Klavier oder Mikrofon). Spätestens nach dieser Zahl von Durchgängen je Phase geht es zur nächsten Übung. ←/→ springt zur vorigen/nächsten Übung.">
+      <label><input type="checkbox" id="lAuto"> Automatisch weiter</label>
+      <span class="lbl">max.</span><input type="number" id="lWdh" min="1" max="20" step="1" style="width:46px">
+      <span class="lbl">Durchgänge</span></div>
     <div class="row"><button id="lMik" title="Beim Nachspielen per Mikrofon prüfen, welche Töne gespielt wurden. Das Metronom ist dabei aus.">🎤 Mikrofon</button>
       <div id="lPegel" title="Mikrofonpegel"><div></div></div><span id="lMikInfo" class="lbl"></span>
-      <button id="lHoerAnz" title="Im Notenfall halbtransparent anzeigen, welche Töne das Mikrofon gerade hört (Prüfhilfe)">👂</button></div>
+      <button id="lHoerAnz" title="Im Notenfall halbtransparent anzeigen, welche Töne gerade gehört (Mikrofon) bzw. gedrückt (MIDI) werden – Prüfhilfe">👂</button></div>
+    <div class="row"><button id="lMidi" title="Digitalpiano per USB (Web MIDI): exakte Kontrolle, auch falsche Töne. Hat Vorrang vor dem Mikrofon.">🎹 USB-Klavier</button>
+      <span id="lMidiInfo" class="lbl"></span></div>
     <div class="lbl">Lernpfad – Klick wählt die nächste Übung</div>
     <ul id="lPfad"></ul>
     <details><summary>Einstellungen (pro Stück)</summary><div id="lEin"></div></details>
@@ -584,8 +708,13 @@ const Lehrer = (() => {
       <button id="lReset" title="Lernstand dieses Stücks für diese/n Lernende/n löschen">Zurücksetzen</button></div>`;
   const coachEl = document.createElement("div");
   coachEl.id = "coach"; coachEl.hidden = true;
-  el.fall.append(coachEl);
   const $ = id => document.getElementById(id);
+  // Ort der Anzeige: im Panel unter der Kopfzeile, sonst klein in der Ecke des Notenfalls
+  function coachOrt() {
+    if (!el.lehrer.hidden) { if (coachEl.parentNode !== el.lehrer) el.lehrer.insertBefore(coachEl, el.lehrer.children[1]); coachEl.classList.remove("ecke"); }
+    else { if (coachEl.parentNode !== el.fall) el.fall.append(coachEl); coachEl.classList.add("ecke"); }
+  }
+  coachOrt();
 
   const EIN = [
     ["abschnitt", "Takte pro Abschnitt", 1, 8, 1], ["kette", "Abschnitte pro Kette", 1, 8, 1],
@@ -599,6 +728,9 @@ const Lehrer = (() => {
   function einstellungenZeigen() {
     const E = eintrag(), box = $("lEin");
     box.innerHTML = "";
+    $("lAuto").checked = !!(E && E.einstellungen.auto);
+    $("lWdh").value = E ? E.einstellungen.wiederholungen : DEFAULTS.wiederholungen;
+    $("lAuto").disabled = $("lWdh").disabled = !E;
     if (!E) return;
     for (const [k, txt, min, max, step] of EIN) {
       const lab = document.createElement("label"), inp = document.createElement("input");
@@ -633,7 +765,7 @@ const Lehrer = (() => {
         const li = document.createElement("li");
         li.style.paddingLeft = 8 + Math.min(ex.stufe - 1, 4) * 12 + "px";
         li.innerHTML = `<span>${takteKurz(ex.a, ex.b)} · ${HAND_KURZ[ex.hand]}${ex.art === "naht" ? " (Übergang)" : ex.art === "ganz" ? " (ganz)" : ""}</span><span class="t"></span>`;
-        li.onclick = () => { E.position = ex.key; speichern(); if (T.lauf) { stopp(); } markiere(); };
+        li.onclick = () => springen(ex.key);
         ul.append(li);
       });
       pfadCache = { sig };
@@ -644,7 +776,8 @@ const Lehrer = (() => {
       if (st && st.fertig) fertig++;
       li.classList.toggle("done", !!(st && st.fertig));
       li.classList.toggle("cur", ex.key === E.position);
-      li.lastChild.textContent = st && st.fertig ? "✓" : st && st.erarbeitet ? "♪ Töne sitzen" : st && st.begonnen ? "…" : "";
+      li.lastChild.textContent = st && st.fertig ? (st.ungenau ? "≈" : "✓") : st && st.erarbeitet ? "♪ Töne sitzen" : st && st.begonnen ? "…" : "";
+      li.lastChild.title = st && st.ungenau ? "automatisch weiter, noch nicht sauber gemessen" : "";
     });
     $("lBar").style.width = (P.length ? 100 * fertig / P.length : 0) + "%";
     $("lZahl").textContent = fertig + " / " + P.length;
@@ -684,6 +817,8 @@ const Lehrer = (() => {
 
   function panel(auf) {
     el.lehrer.hidden = auf === undefined ? !el.lehrer.hidden : !auf;
+    coachOrt();
+    if (!el.lehrer.hidden && window.Kurs && el.kurs && !el.kurs.hidden) Kurs.panel(false);
     knoepfe(); markiere();
     window.dispatchEvent(new Event("resize"));   // Notenfall + Notenblatt an neue Breite anpassen
   }
@@ -692,7 +827,16 @@ const Lehrer = (() => {
     if (T.lauf || T.zustand !== "aus") stopp();
     T.orig = null;
     stueckId = fingerabdruck(S.song);
-    D.stuecke[stueckId] = { titel: name.replace(/\.(mid|midi)$/i, ""), takte: S.song.measures.length - 1 };
+    const titel = name.replace(/\.(mid|midi|musicxml|xml|mxl)$/i, ""), takte = S.song.measures.length - 1;
+    if (!D.stuecke[stueckId]) {                     // Übernahme: gleiches Stück, alter Fingerabdruck (MIDI-Zeit)
+      const alt = Object.keys(D.stuecke).find(k => k !== stueckId && !D.stuecke[k].q && D.stuecke[k].titel === titel && D.stuecke[k].takte === takte);
+      if (alt) {
+        for (const r of D.repertoire) if (r.stueck === alt) r.stueck = stueckId;
+        for (const v of D.versuche) if (v.stueck === alt) v.stueck = stueckId;
+        delete D.stuecke[alt];
+      }
+    }
+    D.stuecke[stueckId] = { titel, takte, q: true };
     speichern();
     $("lStueck").textContent = D.stuecke[stueckId].titel + " – " + D.stuecke[stueckId].takte + " Takte";
     pfadCache = null;
@@ -718,6 +862,10 @@ const Lehrer = (() => {
   el.lehrerBtn.onclick = () => panel();
   $("lStart").onclick = () => T.zustand === "angehalten" ? fortsetzen() : start();
   $("lStopp").onclick = stopp;
+  $("lAuto").onchange = () => { const E = eintrag(); if (!E) return; E.einstellungen.auto = $("lAuto").checked; speichern(); };
+  $("lWdh").onchange = () => { const E = eintrag(); if (!E) return;
+    E.einstellungen.wiederholungen = clamp(Math.round(+$("lWdh").value) || DEFAULTS.wiederholungen, 1, 20);
+    $("lWdh").value = E.einstellungen.wiederholungen; speichern(); };
   $("lWer").onchange = () => { if (T.zustand !== "aus") stopp(); D.aktiv = $("lWer").value; speichern(); pfadCache = null; einstellungenZeigen(); markiere(); };
   $("lNeu").onclick = () => { $("lNeuRow").hidden = !$("lNeuRow").hidden; $("lName").focus(); };
   const anlegen = () => {
@@ -744,13 +892,18 @@ const Lehrer = (() => {
     speichern(); markiere(); $("lReset").textContent = "Zurücksetzen"; resetScharf = 0;
   };
 
-  // Während der Lehrer übt: Leertaste = Anhalten / Weiter (statt freiem Play)
+  // Während der Lehrer übt: Leertaste = Anhalten / Weiter (statt freiem Play),
+  // ←/→ = vorige/nächste Übung, Enter = Akkord überspringen (Wartemodus)
   window.addEventListener("keydown", e => {
-    if (T.warten && (e.key === "ArrowRight" || e.key === "Enter")) {
+    if (T.zustand === "aus") return;
+    if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "SELECT") return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault(); e.stopImmediatePropagation(); springen(e.key === "ArrowRight" ? 1 : -1); return;
+    }
+    if (T.warten && e.key === "Enter") {
       e.preventDefault(); e.stopImmediatePropagation(); T.warten.ueberspringen(); return;
     }
-    if (e.key !== " " || T.zustand === "aus") return;
-    if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
+    if (e.key !== " ") return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (T.zustand === "angehalten") fortsetzen();
     else if (S.playing) pause();      // → INTERRUPT im laufenden Durchgang
@@ -759,7 +912,7 @@ const Lehrer = (() => {
   function mikZeigen() {
     const an = mikrofonGewuenscht(), ok = window.Hoeren && Hoeren.aktiv();
     $("lMik").classList.toggle("on", an);
-    $("lMikInfo").textContent = an ? (ok ? "hört zu" : "startet mit ▶ Üben") : "aus";
+    $("lMikInfo").textContent = !an ? "aus" : midiBereit() ? "MIDI hat Vorrang" : ok ? "hört zu" : "startet mit ▶ Üben";
   }
   $("lMik").onclick = async () => {
     const an = !mikrofonGewuenscht();
@@ -783,10 +936,11 @@ const Lehrer = (() => {
                                  $("lHoerAnz").classList.toggle("on", anzeigeAn()); };
   $("lHoerAnz").classList.toggle("on", anzeigeAn());
   nfOverlays.push((c, g) => {
-    if (!window.Hoeren || !Hoeren.aktiv() || !anzeigeAn()) return;
+    const Q = eingabe();
+    if (!Q || !anzeigeAn()) return;
     c.save();
     c.font = "bold 11px system-ui"; c.textAlign = "center"; c.textBaseline = "bottom";
-    for (const { p, st } of Hoeren.hoertGerade()) {
+    for (const { p, st } of Q.hoertGerade()) {
       if (g.x[p] === undefined) continue;
       const x = g.x[p], w = g.w[p], kh = isBlack(p) ? g.kh * 0.62 : g.kh, h = 10 + 60 * st;
       c.fillStyle = `rgba(0,210,255,${(0.25 + 0.5 * st).toFixed(2)})`;
@@ -795,9 +949,9 @@ const Lehrer = (() => {
       c.fillRect(x + 1, g.hitY - 2 - h, w - 2, h);
       if (st > 0.3) { c.fillStyle = "rgba(255,255,255,.85)"; c.fillText(SHARP[p % 12] + (Math.floor(p / 12) - 1), x + w / 2, g.hitY - 4 - h); }
     }
-    const jetzt = Hoeren.jetzt();
+    const jetzt = Q.jetzt();
     c.lineWidth = 2;
-    for (const e of Hoeren.anschlaege(Hoeren.letzteId() - 40)) {
+    for (const e of Q.anschlaege(Q.letzteId() - 40)) {
       const alter = jetzt - e.t;
       if (alter < 0 || alter > 0.4 || g.x[e.p] === undefined) continue;
       c.strokeStyle = `rgba(255,255,255,${(1 - alter / 0.4).toFixed(2)})`;
@@ -806,7 +960,25 @@ const Lehrer = (() => {
     c.restore();
   });
 
-  lernendeZeigen(); knoepfe(); mikZeigen();
-  return { laeuft, panel, stueckGeladen, _intern: { lernpfad, D: () => D, eintrag, T } };
+  function midiZeigen() {
+    const an = midiGewuenscht(), g = window.Midi ? Midi.geraete() : [];
+    $("lMidi").classList.toggle("on", an);
+    $("lMidiInfo").textContent = !an ? "aus" : !window.Midi || !Midi.aktiv() && !g.length ? "kein Gerät – Piano per USB anschließen" : g.join(", ");
+  }
+  $("lMidi").onclick = async () => {
+    const an = !midiGewuenscht();
+    try { localStorage.setItem("notenfall.midi", an ? "1" : "0"); } catch (e) {}
+    if (an) { try { await Midi.bereit(); } catch (e) { alertBanner("MIDI: " + e.message); localStorage.setItem("notenfall.midi", "0"); } }
+    else if (window.Midi) Midi.schliessen();
+    midiZeigen(); mikZeigen();
+  };
+  if (window.Midi) {
+    Midi.beiAenderung(() => { midiZeigen(); mikZeigen(); });
+    // Erlaubnis bleibt gespeichert: beim Laden still wieder verbinden
+    if (midiGewuenscht()) Midi.bereit().then(midiZeigen, () => midiZeigen());
+  }
+
+  lernendeZeigen(); knoepfe(); mikZeigen(); midiZeigen();
+  return { laeuft, panel, stueckGeladen, aktiveLernende: () => lernende(), _intern: { lernpfad, D: () => D, eintrag, T } };
 })();
 window.Lehrer = Lehrer;   // top-level const is not a window property; the player checks window.Lehrer
