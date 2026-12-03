@@ -42,6 +42,40 @@ const Tutor = (() => {
   const T = { tok: null, zustand: "aus", phrasen: [], reihe: [], idx: 0, sprung: null, schnappschuss: null, Q: null, text: "", grund: "", info: "" };
   const laeuft = () => T.zustand !== "aus";
 
+  /* Lehrerprofile (Persona) – Auftrag (ChatGPT-Gespräch 2026-12-03, 18:34): „у учителей можно
+     по аватарке … перебирать, допустим один только говорит ага-ага, дальше … другой больше
+     вмешивается … подожди, послушай меня, сам проигрывает это место“. Alle Profile teilen
+     dasselbe Tutormodell (dieselbe Diagnose, dieselben Übungen); sie unterscheiden sich nur in
+     Rückmeldung (Häufigkeit, Wortlaut – knowledge of results, kurz) und Eingriffsstärke:
+     höchste Hilfestufe, wie früh vorgespielt wird (Vormachen), Notennamen ansagen, falsche
+     Töne schon während des Spiels nennen (gleichzeitige Rückmeldung). */
+  const LEHRER = {
+    stumm:     { name: "Stumm", bild: "🔇", eingriff: 0, maxHilfe: 4, sprich: [], saetze: {},
+                 text: "spricht nicht – alles steht in der Leiste" },
+    begleiter: { name: "Begleiter", bild: "🙂", eingriff: 1, maxHilfe: 1, sprich: ["lob", "stufe", "ende"],
+                 text: "ruhig; lobt kurz, greift kaum ein, spielt nicht vor",
+                 saetze: { lob: ["Gut.", "Ja, weiter.", "Schön."], stufe: ["Prima!"], ende: ["Fertig. Schön."] } },
+    coach:     { name: "Coach", bild: "🧑‍🏫", eingriff: 3, maxHilfe: 4, sprich: ["lob", "stufe", "neu", "nochmal", "langsamer", "stelle", "vorspielen", "ende", "namen"],
+                 text: "sagt kurz, was als Nächstes kommt; Wiederholen, langsamer, Vorspielen bei Bedarf",
+                 saetze: { lob: ["Gut!", "Sauber.", "Weiter so."], nochmal: ["Noch einmal."], langsamer: ["Etwas langsamer."], stelle: ["Diese Stelle noch mal."],
+                           stufe: ["Sehr gut – nächste Stufe."], neu: ["Erst hören, dann du."], vorspielen: ["Hör zu."], ende: ["Geschafft!"] } },
+    mentor:    { name: "Mentor", bild: "🎹", eingriff: 5, maxHilfe: 4, frueh: true, namen: true, live: true,
+                 sprich: ["lob", "stufe", "neu", "nochmal", "langsamer", "stelle", "vorspielen", "ende", "namen", "live"],
+                 text: "greift ein: spielt früh vor, sagt Notennamen an, nennt falsche Töne schon beim Spielen",
+                 saetze: { lob: ["Gut!", "Genau so."], nochmal: ["Warte – hör mir zu. Und noch einmal."], langsamer: ["Langsamer, ganz ruhig."], stelle: ["Diese Stelle. Hör zu."],
+                           stufe: ["Sehr gut!"], neu: ["Hör erst zu."], vorspielen: ["Hör zu."], ende: ["Geschafft!"] } },
+  };
+  const lehrer = () => LEHRER[Lerner.einstellungen().lehrer] || LEHRER.coach;
+  const zuletztGesagt = {};
+  const waehle = (art, liste) => { if (!liste || !liste.length) return null; let i = Math.floor(Math.random() * liste.length); if (liste.length > 1 && liste[i] === zuletztGesagt[art]) i = (i + 1) % liste.length; return zuletztGesagt[art] = liste[i]; };
+  function sprechen(text) {                       // ohne Warten (Live-Rückmeldung, Beispielsatz)
+    if (!window.speechSynthesis || !text) return;
+    const u = new SpeechSynthesisUtterance(text); u.lang = "de-DE"; u.rate = 1.1;
+    const v = speechSynthesis.getVoices().find(v => /^de/i.test(v.lang)); if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  }
+  const tonName = p => Analyse.notenName(p).replace(/-?\d+$/, "");
+
   /* ------------------------------------------------------------ Leiste */
   const css = document.createElement("style");
   css.textContent = `
@@ -71,7 +105,8 @@ const Tutor = (() => {
 
   function anzeigen() {
     const ph = T.phrasen[T.reihe[T.idx]];
-    if (ph) {
+    if (T.uebung) { $("tWo").innerHTML = `<b>${T.uebung}</b>` + (T.info ? `<br>${T.info}` : ""); $("tPunkte").innerHTML = ""; }
+    else if (ph) {
       const P = Lerner.phrase(ph.pid);
       $("tWo").innerHTML = `<b>Phrase ${ph.i + 1} / ${T.phrasen.length}</b> · T. ${ph.takt0}${ph.takt1 > ph.takt0 ? "–" + ph.takt1 : ""}<br>` +
         `Stufe ${P.stufe} ${Lerner.STUFEN[P.stufe]} · Tempo ${Math.round(P.tempo)} %` + (T.info ? `<br>${T.info}` : "");
@@ -81,17 +116,22 @@ const Tutor = (() => {
     $("tPause").textContent = T.zustand === "angehalten" ? "▶" : "⏸";
     el.tutorBtn.classList.toggle("on", laeuft());
   }
-  function sage(text, grund = "", tok) {
+  /* art: lob | nochmal | langsamer | stelle | stufe | neu | vorspielen | namen | ende – das
+     Lehrerprofil entscheidet, ob und mit welchem kurzen Satz gesprochen wird; die Leiste zeigt
+     immer den vollen Text mit Begründung. */
+  function sage(text, grund = "", tok, art) {
     T.text = text; T.grund = grund; anzeigen();
-    const E = Lerner.einstellungen();
-    if (!E.sprache || !window.speechSynthesis) return warte(Math.min(2600, 900 + 30 * text.length), tok);
+    const E = Lerner.einstellungen(), L = lehrer();
+    let wort = null;
+    if (E.sprache && L.eingriff > 0) wort = art ? (L.sprich.includes(art) ? (art === "namen" ? text : waehle(art, L.saetze[art]) || text) : null) : (L.eingriff >= 3 ? text : null);
+    if (!wort || !window.speechSynthesis) return warte(Math.min(2600, 900 + 30 * text.length), tok);
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text); u.lang = "de-DE";
+    const u = new SpeechSynthesisUtterance(wort); u.lang = "de-DE";
     const v = speechSynthesis.getVoices().find(v => /^de/i.test(v.lang)); if (v) u.voice = v;
     return new Promise((res, rej) => {
       let fertig = false;
       const ende = () => { if (fertig) return; fertig = true; clearInterval(iv); T.tok === tok ? res() : rej(ABBRUCH); };
-      const limit = performance.now() + 2000 + text.length * 90;
+      const limit = performance.now() + 2000 + wort.length * 90;
       const iv = setInterval(() => { if (T.tok !== tok || performance.now() > limit) ende(); }, 100);
       u.onend = u.onerror = ende; speechSynthesis.speak(u);
     });
@@ -179,11 +219,27 @@ const Tutor = (() => {
     play(lead);
     const anker = { ...S.anchor }, speed = S.speed;
     let rec = null;
+    // gleichzeitige Rückmeldung (Mentor): falschen Ton sofort benennen – „здесь ноту соль не попал“
+    const L = lehrer(), live = messen && E.sprache && L.live && T.Q === window.Midi;
+    const zuCtx = s => anker.ctx + (s - anker.song) / speed;
+    const sollLive = live ? S.song.notes.filter(n => gs.includes(n.g) && n.start >= t0 - 1e-6 && n.start < t1 - 1e-6).map(n => ({ p: n.pitch, t: zuCtx(n.start) })) : [];
+    let abId = live ? Midi.letzteId() : 0, ruhe = 0, gesagt = 0;
+    const liveTick = () => {
+      for (const e of Midi.anschlaege(abId)) {
+        abId = e.id;
+        const nah = sollLive.filter(n => Math.abs(n.t - e.t) < 0.4);
+        if (!nah.length || nah.some(n => n.p === e.p)) continue;
+        if (performance.now() < ruhe || gesagt >= 3) continue;
+        const z = nah.sort((a, b) => Math.abs(a.t - e.t) - Math.abs(b.t - e.t))[0];
+        sprechen(tonName(z.p)); ruhe = performance.now() + 3500; gesagt++;
+      }
+    };
     try {
       await new Promise((res, rej) => {
         const iv = setInterval(() => {
           if (T.tok !== tok) { clearInterval(iv); rej(ABBRUCH); return; }
           if (!S.playing) { clearInterval(iv); rej(HALT); return; }
+          if (live) liveTick();
           if (songNow() >= stopp && S.mode !== "halt") { clearInterval(iv); res(); }
         }, 25);
       });
@@ -196,7 +252,7 @@ const Tutor = (() => {
   }
 
   /* Messung eines Durchgangs gegen die Noten der geübten Hände in [t0, t1). */
-  function auswerten(d, t0, t1, stufe) {
+  function auswerten(d, t0, t1, stufe, tolVorgabe) {
     const E = Lerner.einstellungen(), gs = geuebt();
     const noten = S.song.notes.filter(n => gs.includes(n.g) && n.start >= t0 - 1e-6 && n.start < t1 - 1e-6);
     const zuCtx = s => d.anker.ctx + (s - d.anker.song) / d.speed;
@@ -209,7 +265,7 @@ const Tutor = (() => {
       const r = Hoeren.auswerten(d.rec, soll.map(s => ({ p: s.p, t: s.t })), { tol: Math.min(0.25, 0.6 * schlag), latenz: lat });
       ist = r.notes.filter(n => n.hit).map(n => ({ p: n.p, t: n.t + n.dt - (r.lag || 0) }));
     }
-    return Analyse.vergleich(soll, ist, { schlag, tol: E.toleranz[stufe] || 0.2, mikrofon: mik, dauer: stufe >= 4 && T.Q === window.Midi });
+    return Analyse.vergleich(soll, ist, { schlag, tol: tolVorgabe ?? (E.toleranz[stufe] || 0.2), mikrofon: mik, dauer: stufe >= 4 && T.Q === window.Midi });
   }
   const zusammenfassung = r => ({ erwartet: r.erwartet, getroffen: r.getroffen, zaehler: r.zaehler, quote: +r.quote.toFixed(3),
     tonQuote: +r.tonQuote.toFixed(3), timingMs: r.timingMs, versatzMs: r.versatzMs, tempoVerh: r.tempoVerh, artikulation: r.artikulation, sauber: r.sauber });
@@ -231,8 +287,12 @@ const Tutor = (() => {
     const t0 = C[a].t, t1 = b + 1 < C.length ? C[b + 1].t : ph.t1;
     const P = Lerner.phrase(ph.pid);
     if (hilfe === 2) {
-      await sage("Hör zu und lies mit", "Ich spiele die Stelle einmal vor – danach du.", tok);
+      await sage("Hör zu und lies mit", "Ich spiele die Stelle einmal vor – danach du.", tok, "vorspielen");
       await durchgang(tok, t0, t1, tempo, "vorspielen");
+      if (lehrer().namen) {                          // Notennamen ansagen (oberster Ton je Einsatz, höchstens 10)
+        const namen = C.slice(a, b + 1).slice(0, 10).map(c => tonName(Math.max(...c.ns.map(n => n.pitch))));
+        await sage(namen.join(" – "), "Die Töne der Stelle der Reihe nach.", tok, "namen");
+      }
     }
     // gemeinsam nur mit USB-Klavier: das Mikrofon hörte den Computer mitspielen
     const modus = hilfe === 3 || (hilfe === 4 && T.Q === window.Hoeren) ? "finden" : hilfe === 4 ? "gemeinsam" : "spielen";
@@ -245,6 +305,7 @@ const Tutor = (() => {
                 takte: [C[a].ns[0].mi + 1, C[b].ns[0].mi + 1], hand: handText(), tempo: Math.round(tempo), stufe: P.stufe, modus, hilfe: HILFE[hilfe], rolle,
                 ergebnis: modus === "finden" ? { daneben: d.daneben, sauber: r.sauber } : zusammenfassung(r) };
     Lerner.erfassen(v, modus === "finden" ? null : r);
+    if (modus !== "finden" && window.Kompetenz) Kompetenz.beobachten(r, geuebt(), { quelle: "stueck", tempo });
     return { r, v };
   }
 
@@ -260,10 +321,10 @@ const Tutor = (() => {
       await sage(`Kontrolle: Phrase ${ph.i + 1}, ${handText()}`, `Seit über ${E.pauseTage} Tagen nicht geübt – ich prüfe, ob sie noch sitzt (Tempo ${Math.round(P.tempo)} %).`, tok);
       const { r } = await versuch(tok, ph, 0, N, C, P.tempo, 0, "kontrolle");
       const b = Lerner.phraseBewerten(ph.pid, r.sauber, P.tempo);
-      if (r.sauber) { await sage("Sitzt noch!", `Stufe ${b.neu} bleibt. Weiter zur nächsten Phrase.`, tok); return "fertig"; }
-      await sage("Da ist etwas verloren gegangen", `${fehlerText(r)} – Stufe ${b.alt} → ${b.neu}. Wir frischen die Phrase auf.`, tok);
+      if (r.sauber) { await sage("Sitzt noch!", `Stufe ${b.neu} bleibt. Weiter zur nächsten Phrase.`, tok, "lob"); return "fertig"; }
+      await sage("Da ist etwas verloren gegangen", `${fehlerText(r)} – Stufe ${b.alt} → ${b.neu}. Wir frischen die Phrase auf.`, tok, "nochmal");
     } else if (nie && !verbinden) {
-      await sage(`Neue Phrase ${ph.i + 1} – hör zu und lies mit`, "Erst hören und sehen, dann spielen.", tok);
+      await sage(`Neue Phrase ${ph.i + 1} – hör zu und lies mit`, "Erst hören und sehen, dann spielen.", tok, "neu");
       await durchgang(tok, ph.t0, ph.t1, Math.max(P.tempo, 80), "vorspielen");
     }
     let hilfe = 0, fehl = 0;
@@ -274,24 +335,24 @@ const Tutor = (() => {
       const { r } = await versuch(tok, ph, 0, N, C, tempo, hilfe, verbinden ? "verbinden" : "phrase");
       const zaehlt = hilfe !== 3 && hilfe !== 4;          // Töne finden / gemeinsam zählt nicht für die Stufe
       if (verbinden) {
-        if (r.sauber) { await sage("Verbunden!", "Beide Phrasen sauber am Stück.", tok); return "fertig"; }
-        if (runde >= 2) { await sage("Gut – weiter", `${fehlerText(r)}. Die Naht übe ich später wieder.`, tok); return "fertig"; }
+        if (r.sauber) { await sage("Verbunden!", "Beide Phrasen sauber am Stück.", tok, "lob"); return "fertig"; }
+        if (runde >= 2) { await sage("Gut – weiter", `${fehlerText(r)}. Die Naht übe ich später wieder.`, tok, "lob"); return "fertig"; }
         const ws = Analyse.schwachstellen(r, true);
         if (ws.length) await schwachstellenRunden(tok, ph, C, ws, tempo);
         continue;
       }
       if (r.sauber) {
         hilfe = Math.max(0, hilfe - 1); fehl = 0;                                  // Fading
-        if (!zaehlt) { await sage("Richtig!", "Jetzt noch einmal mit weniger Hilfe.", tok); continue; }
+        if (!zaehlt) { await sage("Richtig!", "Jetzt noch einmal mit weniger Hilfe.", tok, "lob"); continue; }
         const b = Lerner.phraseBewerten(ph.pid, true, tempo);
         if (b.neu > b.alt) {
           P.tempo = Math.min(100, Math.max(P.tempo, E.tempoZiel[b.neu] || P.tempo + 10)); Lerner.speichern();
-          if (b.neu >= ZIEL_STUFE) { await sage(`Stufe ${b.neu}: ${Lerner.STUFEN[b.neu]}!`, "Phrase gefestigt – weiter.", tok); return "fertig"; }
-          await sage(`Stufe ${b.neu}: ${Lerner.STUFEN[b.neu]}`, `Zweimal sauber – jetzt Tempo ${Math.round(P.tempo)} %.`, tok);
+          if (b.neu >= ZIEL_STUFE) { await sage(`Stufe ${b.neu}: ${Lerner.STUFEN[b.neu]}!`, "Phrase gefestigt – weiter.", tok, "stufe"); return "fertig"; }
+          await sage(`Stufe ${b.neu}: ${Lerner.STUFEN[b.neu]}`, `Zweimal sauber – jetzt Tempo ${Math.round(P.tempo)} %.`, tok, "stufe");
         } else if (P.serie >= 2) {
           P.tempo = Math.min(100, P.tempo + 10); P.serie = 0; Lerner.speichern();
-          await sage("Sicher – etwas schneller", `Zweimal sauber, für Stufe ${P.stufe + 1} fehlt noch Tempo: jetzt ${Math.round(P.tempo)} %.`, tok);
-        } else await sage("Sauber! Noch einmal zur Bestätigung", "Zwei saubere Durchgänge in Folge zählen.", tok);
+          await sage("Sicher – etwas schneller", `Zweimal sauber, für Stufe ${P.stufe + 1} fehlt noch Tempo: jetzt ${Math.round(P.tempo)} %.`, tok, "lob");
+        } else await sage("Sauber! Noch einmal zur Bestätigung", "Zwei saubere Durchgänge in Folge zählen.", tok, "lob");
         continue;
       }
       if (zaehlt) Lerner.phraseBewerten(ph.pid, false, tempo);
@@ -299,19 +360,19 @@ const Tutor = (() => {
       if (r.tonQuote < 0.5 || ws.length > 3) {                     // überall Fehler: ganze Phrase, langsamer, mehr Hilfe
         fehl++;
         P.tempo = Math.max(40, P.tempo - 15); Lerner.speichern();
-        hilfe = Math.min(4, hilfe + 1);
-        await sage("Noch einmal langsamer", `${fehlerText(r)} – fast überall daneben. Tempo ${Math.round(P.tempo)} %, Hilfe: ${HILFE[hilfe]}.`, tok);
+        hilfe = Math.min(lehrer().maxHilfe, lehrer().frueh ? Math.max(2, hilfe + 1) : hilfe + 1);
+        await sage("Noch einmal langsamer", `${fehlerText(r)} – fast überall daneben. Tempo ${Math.round(P.tempo)} %, Hilfe: ${HILFE[hilfe]}.`, tok, "langsamer");
       } else if (ws.length) {                                     // einzelne Stellen: Schwachstellen im Wechsel
-        await sage(`${ws.length} Stelle${ws.length > 1 ? "n" : ""} gezielt üben`, `${fehlerText(r)} – der Rest sitzt. Ich nehme nur ${ws.length > 1 ? "diese Stellen im Wechsel" : "diese Stelle"} mit etwas Kontext, langsamer.`, tok);
+        await sage(`${ws.length} Stelle${ws.length > 1 ? "n" : ""} gezielt üben`, `${fehlerText(r)} – der Rest sitzt. Ich nehme nur ${ws.length > 1 ? "diese Stellen im Wechsel" : "diese Stelle"} mit etwas Kontext, langsamer.`, tok, "stelle");
         await schwachstellenRunden(tok, ph, C, ws, tempo);
         T.grund = "Jetzt wieder die ganze Phrase – passen die Stellen auch im Zusammenhang?";
       } else {                                                    // nur Timing
         fehl++;
         P.tempo = Math.max(40, P.tempo - 10); Lerner.speichern();
-        if (fehl >= 2) hilfe = Math.min(2, hilfe + 1);
+        if (fehl >= 2) hilfe = Math.min(2, lehrer().maxHilfe, hilfe + 1);
         const tol = (E.toleranz[P.stufe] || 0.2) * schlagBei(ph.t0) * 1000 / (tempo / 100);
         const metro = r.versatzMs !== null && Math.abs(r.versatzMs) > tol / 2;
-        await sage("Töne stimmen – Rhythmus ruhiger", `${fehlerText(r)}.` + (metro ? ` Im Mittel ${Math.abs(r.versatzMs)} ms zu ${r.versatzMs > 0 ? "spät" : "früh"} – auf das Metronom hören.` : "") + ` Tempo ${Math.round(P.tempo)} %.`, tok);
+        await sage("Töne stimmen – Rhythmus ruhiger", `${fehlerText(r)}.` + (metro ? ` Im Mittel ${Math.abs(r.versatzMs)} ms zu ${r.versatzMs > 0 ? "spät" : "früh"} – auf das Metronom hören.` : "") + ` Tempo ${Math.round(P.tempo)} %.`, tok, "langsamer");
         if (metro && !S.metro && T.Q !== window.Hoeren) Lerner.einstellungSetzen("metronom", true);
       }
     }
@@ -345,7 +406,7 @@ const Tutor = (() => {
             break;
           }
           s.serie = 0; s.fehl++;
-          if (s.fehl >= 2) { s.hilfe = Math.min(4, s.hilfe + 1); s.fehl = 0; }
+          if (s.fehl >= (lehrer().frueh ? 1 : 2)) { s.hilfe = Math.min(lehrer().maxHilfe, s.hilfe + 1); s.fehl = 0; }
           T.grund = fehlerText(r);
         }
       }
@@ -363,10 +424,11 @@ const Tutor = (() => {
           // nächste: zuerst Kontrollen, dann die erste nicht gefestigte Phrase im Lernweg
           let i = T.reihe.findIndex(j => Lerner.phrase(T.phrasen[j].pid).pruefen);
           if (i < 0) i = T.reihe.findIndex(j => Lerner.phrase(T.phrasen[j].pid).stufe < ZIEL_STUFE);
-          if (i < 0) { await sage("Alle Phrasen gefestigt!", "Jetzt das ganze Stück im Tempo – oder morgen wiederkommen: dann wird aus „Gefestigt“ „Beherrscht“.", tok); stopp(); return; }
+          if (i < 0) { await sage("Alle Phrasen gefestigt!", "Jetzt das ganze Stück im Tempo – oder morgen wiederkommen: dann wird aus „Gefestigt“ „Beherrscht“.", tok, "ende"); stopp(); return; }
           T.idx = i;
         }
         const ph = T.phrasen[T.reihe[T.idx]];
+        S.pos = ph.t0;                                 // Notenansicht springt gleich mit
         anzeigen();
         const r = await phraseUeben(tok, ph, false);
         // Verbinden mit der Nachbarphrase im Notentext (Progressive-Teil-Methode)
@@ -397,25 +459,68 @@ const Tutor = (() => {
     if (!T.schnappschuss) T.schnappschuss = { modes: S.song.groups.map(g => g.mode), loop: S.loop, metro: S.metro, warten: S.wartenAn, speed: +el.speed.value };
     T.phrasen = phrasen(); T.reihe = reihenfolge(T.phrasen);
     if (!T.phrasen.length) { alertBanner("Keine Phrasen gefunden"); return; }
+    // ohne Angabe: steht die Position nicht am Anfang, ab der Phrase dort üben („von der Stelle üben“, 2026-12-03)
+    if (phrasenIndex === undefined && S.pos > 0.05) { const i = T.phrasen.findIndex(p => S.pos >= p.t0 - 0.02 && S.pos < p.t1 - 0.02); if (i >= 0) phrasenIndex = i; }
     if (phrasenIndex !== undefined) T.sprung = Math.max(0, T.reihe.indexOf(phrasenIndex));
     leiste.hidden = false; window.dispatchEvent(new Event("resize"));
     fortsetzen();
   }
+  /* Eine gemessene Übung außerhalb der Phrasenarbeit (Übungskatalog, Vorübungen, Einstufungstest).
+     spec = { titel, t0, t1, tempo (%), gruppen (geübte Hände), wdh, ziel (saubere in Folge),
+              tol (Anteil eines Schlags), einmal (nur ein Durchgang, Test), grund, quelle, komp }
+     → { rs: [Ergebnis…], sauber } oder null (abgebrochen / kein Gerät). Ins Lernermodell des
+     Stücks wird nichts geschrieben, nur Beobachtungen ins Kompetenzprofil. */
+  async function uebung(spec) {
+    if (!S.song) return null;
+    if (laeuft()) stopp();
+    if (window.Lesen && Lesen.aktiv()) Lesen.stopp();
+    const Q = await Geraete.bereit();
+    if (!Q) { alertBanner("Für gemessene Übungen: USB-Klavier oder Mikrofon unter ⚙ einschalten"); Seiten.zeigen("einst"); return null; }
+    if (Seiten.aktuell() !== "ueben") Seiten.zeigen("ueben");
+    T.Q = Q;
+    const gs = (spec.gruppen || S.song.groups.map((g, i) => i)).filter(i => i < S.song.groups.length);
+    T.schnappschuss = { modes: S.song.groups.map((g, i) => gs.includes(i) ? "show" : "play"), zurueck: S.song.groups.map(g => g.mode),
+                        loop: S.loop, metro: S.metro, warten: false, speed: +el.speed.value };
+    const tok = {}; T.tok = tok; T.zustand = "läuft"; T.uebung = spec.titel; T.info = spec.info || "";
+    leiste.hidden = false; window.dispatchEvent(new Event("resize"));
+    const rs = []; let serie = 0;
+    try {
+      const n = spec.einmal ? 1 : clamp(spec.wdh || 3, 1, 20) * 2;
+      for (let i = 0; i < n; i++) {
+        await sage(spec.einmal ? spec.titel : `${spec.titel} – Durchgang ${i + 1}`, spec.grund || `Tempo ${Math.round(spec.tempo)} %, ${handText()}.`, tok, i ? undefined : "neu");
+        const d = await durchgang(tok, spec.t0, spec.t1, spec.tempo, "spielen");
+        const r = auswerten(d, spec.t0, spec.t1, 2, spec.tol);
+        rs.push(r);
+        if (window.Kompetenz) Kompetenz.beobachten(r, geuebt(), { quelle: spec.quelle || "uebung", tempo: spec.tempo });
+        if (spec.einmal) { await sage(r.sauber ? "Sauber" : "Notiert", fehlerText(r), tok); break; }
+        if (r.sauber) {
+          serie++;
+          if (serie >= (spec.ziel || 2)) { await sage("Geschafft!", `${serie}× sauber in Folge.`, tok, "ende"); break; }
+          await sage("Sauber!", "Noch einmal zur Bestätigung.", tok, "lob");
+        } else { serie = 0; await sage("Noch einmal", fehlerText(r), tok, "nochmal"); }
+      }
+      return { rs, sauber: serie };
+    } catch (e) {
+      if (e === ABBRUCH || e === HALT) return null;
+      throw e;
+    } finally { if (T.tok === tok) stopp(); }
+  }
   function fortsetzen() { const tok = {}; T.tok = tok; T.zustand = "läuft"; anzeigen(); lauf(tok); }
   function springen(d) {
-    if (!laeuft()) return;
+    if (!laeuft() || T.uebung) return;
     T.sprung = clamp(T.idx + d, 0, T.reihe.length - 1);
+    const z = T.phrasen[T.reihe[T.sprung]]; if (z) S.pos = z.t0;
     if (window.speechSynthesis) speechSynthesis.cancel();
     pause(); fortsetzen();
   }
   function stopp() {
     if (!laeuft()) return;
-    T.tok = null; T.zustand = "aus"; T.info = "";
+    T.tok = null; T.zustand = "aus"; T.info = ""; T.uebung = null;
     if (window.speechSynthesis) speechSynthesis.cancel();
     pause();
     const s = T.schnappschuss; T.schnappschuss = null;
     if (s && S.song) {
-      s.modes.forEach((m, i) => { if (S.song.groups[i]) S.song.groups[i].mode = m; });
+      (s.zurueck || s.modes).forEach((m, i) => { if (S.song.groups[i]) S.song.groups[i].mode = m; });
       S.loop = s.loop; S.metro = s.metro; S.wartenAn = s.warten;
       el.loop.classList.toggle("on", S.loop); el.metro.classList.toggle("on", S.metro); el.wartenBtn.classList.toggle("on", S.wartenAn);
       buildHands(); setSpeed(s.speed);
@@ -438,6 +543,6 @@ const Tutor = (() => {
   }, true);
   window.addEventListener("stueck", () => { if (laeuft()) stopp(); });
 
-  return { laeuft, start, stopp, phrasen, reihenfolge, _intern: { T, akkorde, auswerten, durchgang } };
+  return { laeuft, start, stopp, uebung, phrasen, reihenfolge, LEHRER, lehrer, sprechen, _intern: { T, akkorde, auswerten, durchgang } };
 })();
 window.Tutor = Tutor;

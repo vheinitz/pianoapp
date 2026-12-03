@@ -18,6 +18,7 @@
   (lehrer.js, in ⚙ wieder zuschaltbar); „все лишнее надо вынести, чтобы не
   загружать интерфейс“ → Seiten (Tabs): Üben · Werk · Statistik · KI · ⚙.
   Neues Üben: tutor.js (Tutormodell) auf lernermodell.js und analyse.js.
+  Kompetenzprofil, Einstufungstest, Lernvoraussetzungen: kompetenz.js; Übungen zu Stellen: uebungskatalog.js.
 
   Klang wird beim Abspielen synthetisiert; Tempoänderung ändert die Tonhöhe nicht.
   Hände = Notensysteme der Partitur (oben rechte, unten linke Hand).
@@ -620,6 +621,7 @@ const fmt = t => { t = Math.max(0, t); return Math.floor(t / 60) + ":" + String(
 let ovCache = null;
 function drawOverview(now) {
   const s = S.song, W = ov.clientWidth, H = ov.clientHeight, c = octx;
+  if (!W || !H) return;                 // Übersicht ausgeblendet (andere Seite)
   if (!ovCache || ovCache.W !== W || ovCache.song !== s || ovCache.modes !== s.groups.map(x => x.mode).join()) {
     // static mini-map of all notes, cached as an image
     const off = document.createElement("canvas"); off.width = W; off.height = H;
@@ -892,8 +894,11 @@ function updateSheet(now) {
     Object.assign(el.hl.style, { left: m.x + "px", top: m.top - 6 + "px", width: m.w + "px", height: m.bottom - m.top + 12 + "px" });
     Object.assign(el.ph.style, { top: m.top - 6 + "px", height: m.bottom - m.top + 12 + "px" });
   }
-  // Ansicht „Noten“: statt Spielkopf-Strich die Noten selbst markieren (beim Abspielen beides)
-  el.ph.style.display = noten && !(S.playing && S.mode === "play") ? "none" : "";
+  // Ansicht „Noten“: statt Spielkopf-Strich die Noten selbst markieren (beim Abspielen beides).
+  // Seit 2026-12-03 auch in Übungen (Kurs/Lesen, Warten): „bei den übungen bitte auch die aktuelle Stelle linie in Notendarstellung fahren“
+  // 2026-12-03: immer – „beim pfeilentasten auch position in notenansicht synchronisieren“
+  const strich = true;
+  el.ph.style.display = noten && !strich ? "none" : "";
   if (noten) notenMarkieren(now); else if (sheet.nhSig) { sheet.nhSig = null; nhPool.forEach(e => e.style.display = "none"); }
   const f = clamp((now - ms[mi].start) / (ms[mi + 1].start - ms[mi].start), 0, 1);
   const p = m.pts; let k = 0;
@@ -986,8 +991,9 @@ const Klick = (() => {
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "SELECT") return;
   const k = e.key;
-  if (window.Lesen && Lesen.aktiv()) {             // Schrittweise-Lesen: → / Enter überspringt, Esc beendet
-    if (k === "ArrowRight" || k === "Enter") { e.preventDefault(); Lesen.ueberspringen(); return; }
+  if (window.Lesen && Lesen.aktiv()) {             // Schrittweise-Lesen: ←/→ Takt, Enter überspringt, Esc beendet
+    if (k === "Enter") { e.preventDefault(); Lesen.ueberspringen(); return; }
+    if (k === "ArrowRight" || k === "ArrowLeft") { e.preventDefault(); Lesen.taktSpringen(k === "ArrowRight" ? 1 : -1); return; }
     if (k === "Escape" || k === " ") { e.preventDefault(); Lesen.stopp(); return; }
   }
   if (k === " ") { e.preventDefault(); S.playing ? pause() : play(); }
@@ -1167,5 +1173,7 @@ requestAnimationFrame(draw);
 <script src="statistik.js"></script>
 <script src="werk.js"></script>
 <script src="ki.js"></script>
+<script src="kompetenz.js"></script>
+<script src="uebungskatalog.js"></script>
 </body>
 </html>

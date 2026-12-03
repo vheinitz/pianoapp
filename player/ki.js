@@ -27,6 +27,7 @@ const KI = (() => {
     arpeggio:     "gebrochener Akkord / Arpeggio (erzeugt)",
     akkordfolge:  "Akkordfolge als Griffe (erzeugt)",
     rhythmus:     "Rhythmusmuster auf einem Ton (erzeugt)",
+    toene:        "freie Tonfolge, z. B. ein Sprung oder ein Lauf in Rhythmusvarianten (erzeugt)",
   };
   const css = document.createElement("style");
   css.textContent = `
@@ -98,7 +99,8 @@ const KI = (() => {
     { "id": "u3", "typ": "tonleiter", "titel": "…", "zweck": "…", "grundton": "G", "geschlecht": "dur | moll", "oktaven": 1, "hand": "rechts | links | beide", "tempo_bpm": 60, "wiederholungen": 3 },
     { "id": "u4", "typ": "arpeggio", "titel": "…", "zweck": "…", "akkord": "Am", "oktaven": 1, "hand": "rechts", "tempo_bpm": 60, "wiederholungen": 3 },
     { "id": "u5", "typ": "akkordfolge", "titel": "…", "zweck": "…", "akkorde": ["C", "G", "Am", "F"], "hand": "links", "lage": "C3", "schlaege_je_akkord": 2, "tempo_bpm": 60, "wiederholungen": 3 },
-    { "id": "u6", "typ": "rhythmus", "titel": "…", "zweck": "…", "muster": [1, 0.5, 0.5, 1, 1], "ton": "C4", "hand": "rechts", "tempo_bpm": 60, "wiederholungen": 4 }
+    { "id": "u6", "typ": "rhythmus", "titel": "…", "zweck": "…", "muster": [1, 0.5, 0.5, 1, 1], "ton": "C4", "hand": "rechts", "tempo_bpm": 60, "wiederholungen": 4 },
+    { "id": "u7", "typ": "toene", "titel": "…", "zweck": "…", "toene": ["C3", "C4+E4+G4", "-", "G2"], "dauern": [1, 1, 1, 1], "hand": "links", "tempo_bpm": 60, "wiederholungen": 4 }
   ],
   "hinweise": [ "kurze praktische Tipps (Fingersatz, Handhaltung, Zählen …)" ]
 }`;
@@ -206,6 +208,18 @@ ${nt.text}
           if (best[best.length - 1] - best[0] > 12) w.push(`${a}: Griff größer als eine Oktave`);
           schritte.push({ ps: best.map(p => ({ p, staff: (hand[0] ?? 0) + 1 })), d: sch });
         }
+      }
+    } else if (u.typ === "toene") {               // Töne "C4", Griffe "C4+E4+G4", Pause "-"; dauern in Vierteln, zyklisch
+      if (!Array.isArray(u.toene) || !u.toene.length || u.toene.length > 64) f.push("toene: Liste mit 1–64 Tönen");
+      else {
+        const ds = Array.isArray(u.dauern) && u.dauern.length ? u.dauern : [1];
+        if (ds.some(x => !(x > 0 && x <= 4))) f.push("dauern: Werte in Vierteln, 0 < d ≤ 4");
+        u.toene.forEach((t, i) => {
+          const ps = String(t).trim() === "-" ? [] : String(t).split("+").map(tonAus);
+          if (ps.some(p => p === null)) { f.push(`Ton „${t}“ unbekannt`); return; }
+          const st = p => u.hand === "links" ? 2 : u.hand === "beide" ? (p < 60 ? 2 : 1) : 1;
+          schritte.push({ ps: ps.map(p => ({ p, staff: st(p) })), d: ds[i % ds.length] });
+        });
       }
     } else if (u.typ === "rhythmus") {
       const p = tonAus(u.ton || "C4");
@@ -403,6 +417,7 @@ ${nt.text}
       case "tonleiter": return `${u.grundton}-${u.geschlecht === "moll" ? "Moll" : "Dur"}, ${u.oktaven || 1} Oktave(n)${h}, ♩ = ${u.tempo_bpm ?? 60}${w}`;
       case "arpeggio": return `${Analyse.deAkkord(u.akkord)}, ${u.oktaven || 1} Oktave(n)${h}, ♩ = ${u.tempo_bpm ?? 60}${w}`;
       case "akkordfolge": return `${(u.akkorde || []).map(Analyse.deAkkord).join(" – ")}${h}, je ${u.schlaege_je_akkord || 2} Schläge, ♩ = ${u.tempo_bpm ?? 60}${w}`;
+      case "toene": return `${(u.toene || []).slice(0, 8).join(" ")}${(u.toene || []).length > 8 ? " …" : ""}${h}, ♩ = ${u.tempo_bpm ?? 60}${w}`;
       case "rhythmus": return `Muster ${(u.muster || []).join(" ")} auf ${u.ton || "C4"}${h}, ♩ = ${u.tempo_bpm ?? 60}${w}`;
     }
     return "";
@@ -410,6 +425,6 @@ ${nt.text}
 
   Seiten.beiZeigen("ki", zeigen);
   window.addEventListener("stueck", e => { if (!e.detail.lektion) { K.vorher = null; K.geprueft = null; } });
-  return { zeigen, prompt, pruefen, jsonAus, einlesen, uebungXml, ausfuehren, zumStueck, FORMAT };
+  return { zeigen, prompt, pruefen, jsonAus, einlesen, uebungXml, ausfuehren, zumStueck, beschreibung, FORMAT };
 })();
 window.KI = KI;

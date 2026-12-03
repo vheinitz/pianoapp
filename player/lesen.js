@@ -146,7 +146,9 @@ const Lesen = (() => {
     const gs = S.song.groups.map((g, i) => i);
     let groups = gs.filter(i => S.song.groups[i].mode === "show");
     if (!groups.length) groups = gs.filter(i => S.song.groups[i].mode !== "hide");
-    const [von, bis] = S.loop ? loopRange() : [0, Infinity];
+    // ohne Schleife ab dem Takt der aktuellen Position („von der Stelle üben“, 2026-12-03)
+    const ms = S.song.measures, ab = ms[clamp(lowerBound(ms, S.pos + 1e-6, m => m.start) - 1, 0, ms.length - 2)].start;
+    const [von, bis] = S.loop ? loopRange() : [S.pos > 0.05 ? ab : 0, Infinity];
     const r = await start(S.song, { groups, von, bis, hilfe: S.hilfe ? 2 : 1, zusammen: true });   // 2026-12-02: Akkorde zusammen
     if (!r) return;
     banner(`${r.gespielt} / ${r.schritte} Schritte · ${Math.round(100 * r.quote)} % auf Anhieb richtig` +
@@ -178,6 +180,15 @@ const Lesen = (() => {
     start, stueck,
     stopp: () => beenden(true),
     ueberspringen: () => { if (L.an && L.k < L.schritte.length) { L.zustand = ""; weiterSchalten(false); } },
+    /* ←/→ während Schrittweise: zum ersten Schritt des vorigen/nächsten Takts (2026-12-03) */
+    taktSpringen: d => {
+      if (!L.an || !L.schritte.length) return;
+      const mi = L.schritte[Math.min(L.k, L.schritte.length - 1)].mi;
+      let k = d > 0 ? L.schritte.findIndex(c => c.mi > mi) : -1;
+      if (d < 0) { const vor = L.schritte.filter(c => c.mi < mi); if (vor.length) { const ziel = vor[vor.length - 1].mi; k = L.schritte.findIndex(c => c.mi === ziel); } else k = 0; }
+      if (k < 0) return;
+      L.k = k; schrittBeginnen();
+    },
     aktiv: () => L.an,
     ziel: () => {
       const c = L.an && L.schritte[L.k];

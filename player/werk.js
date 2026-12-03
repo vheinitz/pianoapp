@@ -88,6 +88,8 @@ const Werk = (() => {
         <button id="wBeiImp">Beiblatt importieren…</button><input type="file" id="wBeiDatei" accept=".json" hidden></div>
     </div>`;
     box.innerHTML = h;
+    // Lernvoraussetzungen und Übungen zu schwierigen Stellen nach dem Lernplan (2026-12-03, kompetenz.js / uebungskatalog.js)
+    try { const k = box.querySelectorAll(".karte"), v = Kompetenz.werkKarte(song), u = Katalog.werkKarte(song, sb); (k[1] || k[0]).after(v); v.after(u); } catch (e) { console.error(e); }
     const $ = id => box.querySelector("#" + id);
     $("wWeg").onchange = () => { d.plan.weg = $("wWeg").value; Lerner.speichern(); zeigen(); };
     $("wUeben").onclick = () => Tutor.start();

@@ -122,7 +122,21 @@ const Einstellungen = (() => {
     h += `<table style="margin-top:6px"><tr><th>Stufe</th>${[1, 2, 3, 4, 5].map(s => `<th>${s} ${Lerner.STUFEN[s]}</th>`).join("")}</tr>
           <tr><td>Toleranz ±%</td>${[1, 2, 3, 4, 5].map(s => `<td><input type="number" data-a="toleranz" data-i="${s}" min="1" max="60" value="${Math.round(100 * E.toleranz[s])}" style="width:56px"></td>`).join("")}</tr>
           <tr><td>Mindesttempo %</td>${[1, 2, 3, 4, 5].map(s => `<td><input type="number" data-a="tempoZiel" data-i="${s}" min="0" max="100" step="5" value="${E.tempoZiel[s]}" style="width:56px"></td>`).join("")}</tr></table>`;
+    // Lehrerprofil (Persona), seit 2026-12-03 – siehe tutor.js LEHRER
+    if (window.Tutor) {
+      const L = Tutor.LEHRER;
+      h = `<div class="zeile"><span style="min-width:120px">Lehrerprofil</span><span class="seg" id="eLehrerWahl">${Object.entries(L).map(([k, x]) =>
+            `<button data-l="${k}" class="${(E.lehrer || "coach") === k ? "on" : ""}" title="${x.text}">${x.bild} ${x.name}</button>`).join("")}</span>
+            <button id="eLehrerHoer" title="Beispielsatz anhören">▶ Beispiel</button></div>
+          <div class="klein" id="eLehrerText" style="margin:-2px 0 6px">${(L[E.lehrer] || L.coach).text}. Alle Profile nutzen dieselbe Diagnose und dieselben Übungen – sie unterscheiden sich nur darin, wie oft und wie stark sie eingreifen. Sprechen setzt „Ansagen vorlesen“ voraus.</div>` + h;
+    }
     t.innerHTML = h;
+    t.querySelectorAll("#eLehrerWahl button").forEach(b => b.onclick = () => { Lerner.einstellungSetzen("lehrer", b.dataset.l); tutorZeigen(); });
+    if ($("eLehrerHoer")) $("eLehrerHoer").onclick = () => {
+      const x = Tutor.lehrer(), s = x.saetze;
+      Tutor.sprechen(x.eingriff ? [s.lob && s.lob[0], s.nochmal && s.nochmal[0], x.namen ? "Cis – D – D – F – E" : ""].filter(Boolean).join(" … ") : "");
+      if (!x.eingriff) alertBanner("Dieses Profil spricht nicht");
+    };
     t.querySelectorAll("input[data-k]").forEach(i => i.onchange = () => Lerner.einstellungSetzen(i.dataset.k, i.type === "checkbox" ? i.checked : +i.value));
     t.querySelectorAll("input[data-a]").forEach(i => i.onchange = () => {
       const a = Lerner.einstellungen()[i.dataset.a].slice();

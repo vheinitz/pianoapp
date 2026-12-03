@@ -266,7 +266,7 @@ const Analyse = (() => {
     // Akkorde: gemeinsame Einsätze (alle Hände) + zu dieser Zeit klingende Töne
     const ons = [];
     for (const n of song.notes) { const o = ons[ons.length - 1]; if (o && n.start - o.t < 0.03) o.ns.push(n); else ons.push({ t: n.start, q: n.q, mi: n.mi, ns: [n] }); }
-    const akkorde = new Map(), folge = [];
+    const akkorde = new Map(), folge = [], folgeTakt = [];   // folgeTakt: Takt je Eintrag der Folge (Übungskatalog, 2026-12-03)
     for (const o of ons) {
       const klingt = song.notes.filter(n => n.start <= o.t + 0.03 && n.end > o.t + 0.05).map(n => n.pitch);
       const name = akkordName(klingt, song.flats);
@@ -295,12 +295,15 @@ const Analyse = (() => {
           if (!name) continue;
           if (!akkorde.has(name)) akkorde.set(name, { name, anzahl: 0, takt: mi + 1 });
           akkorde.get(name).anzahl++;
-          if (folge[folge.length - 1] !== name) folge.push(name);
+          if (folge[folge.length - 1] !== name) { folge.push(name); folgeTakt.push(mi + 1); }
         }
       }
     }
-    const wechsel = new Map();
-    for (let i = 1; i < folge.length; i++) { const k = folge[i - 1] + " → " + folge[i]; wechsel.set(k, (wechsel.get(k) || 0) + 1); }
+    const wechsel = new Map(), wechselStellen = [];
+    for (let i = 1; i < folge.length; i++) {
+      const k = folge[i - 1] + " → " + folge[i]; wechsel.set(k, (wechsel.get(k) || 0) + 1);
+      wechselStellen.push({ von: folge[i - 1], nach: folge[i], takt0: folgeTakt[i - 1], takt: folgeTakt[i] });
+    }
     // Sprünge (> Oktave) und schnelle Läufe je Hand (≥ 4 Einsätze mit < 0,18 s Abstand)
     const spruenge = [], laeufe = [];
     proHand.forEach((ns, g) => {
@@ -325,12 +328,12 @@ const Analyse = (() => {
       if ([0.75, 1.5, 3].some(d => Math.abs(durQ - d) < 0.02)) punktiert++;
     }
     // beide Hände gleichzeitig mit verschiedenem Rhythmus: Takte, in denen sich die Einsatzmuster unterscheiden
-    let unabhaengig = 0;
+    let unabhaengig = 0; const unabhTakte = [];
     if (gs.length >= 2) for (let mi = 0; mi < song.measures.length - 1; mi++) {
       const muster = gs.slice(0, 2).map(g => new Set(proHand[g].filter(n => n.mi === mi).map(n => Math.round(n.rel * 12))));
       if (muster[0].size && muster[1].size) {
         const gleich = [...muster[0]].filter(x => muster[1].has(x)).length;
-        if (gleich < 0.6 * Math.min(muster[0].size, muster[1].size)) unabhaengig++;
+        if (gleich < 0.6 * Math.min(muster[0].size, muster[1].size)) { unabhaengig++; unabhTakte.push(mi + 1); }
       }
     }
     // Schwierigkeit je Phrase (1–5): Dichte, Sprünge, Akkordgriffe, Vorzeichen außerhalb der Tonart, Handunabhängigkeit
@@ -354,9 +357,9 @@ const Analyse = (() => {
         tief: proHand[i].length ? notenName(Math.min(...proHand[i].map(n => n.pitch))) : "", hoch: proHand[i].length ? notenName(Math.max(...proHand[i].map(n => n.pitch))) : "" })),
       phrasen: (ph || []).length,
       akkorde: [...akkorde.values()].sort((a, b) => b.anzahl - a.anzahl),
-      akkordwechsel: [...wechsel.entries()].map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n),
+      akkordwechsel: [...wechsel.entries()].map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n), wechselStellen,
       spruenge, laeufe, rhythmus: { synkopen, synTakte: [...synTakte], triolen, triTakte: [...triTakte], punktiert },
-      unabhaengig, schwierigkeit,
+      unabhaengig, unabhTakte, schwierigkeit,
     };
   }
 

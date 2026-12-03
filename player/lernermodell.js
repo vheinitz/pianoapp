@@ -26,6 +26,7 @@
    "notenfall.lernen" = {
      version: 1, lernende: [{id, name}], aktiv,
      stuecke: { <fingerabdruck>: { titel, takte } },
+     kompetenz: { <lernende>: {…kompetenz.js} },
      daten: { "<lernende>|<stück>": {
        zuletzt,                                   // ISO-Zeit der letzten Sitzung
        phrasen: { <pid>: { stufe, tempo, serie, zuletzt, sauberSitzung, pruefen } },
@@ -45,7 +46,7 @@ const Lerner = (() => {
   const VORGABEN = {
     toleranz: [0, 0.30, 0.20, 0.12, 0.07, 0.04],   // je Stufe, Anteil eines Schlags
     tempoZiel: [0, 0, 60, 80, 100, 100],           // je Stufe, % des Originaltempos
-    startTempo: 60, pauseTage: 3, metronom: true, einzaehlen: true, sprache: false,
+    startTempo: 60, pauseTage: 3, metronom: true, einzaehlen: true, sprache: false, lehrer: "coach",
   };
   const leer = () => ({ version: 1, lernende: [], aktiv: null, stuecke: {}, daten: {} });
   const lies = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k) || "null"); return v ?? def; } catch (e) { return def; } };
@@ -96,6 +97,14 @@ const Lerner = (() => {
     let w = W[fp];
     if (!w) w = W[fp] = { phrasen: { auto: null, hand: null, abschnitte: {} }, fingersatz: { aktiv: null, varianten: [] } };
     return w;
+  }
+
+  /* Kompetenzprofil je Person, unabhängig vom Stück (kompetenz.js); liegt in derselben
+     Datei, damit Export/Import es mitnimmt. Seit 2026-12-03. */
+  function kompetenz() {
+    const id = lernende().id;
+    D.kompetenz = D.kompetenz || {};
+    return D.kompetenz[id] || (D.kompetenz[id] = { komp: {}, tests: [], zuletzt: null, hinweis: null });
   }
 
   /* -------------------------------------------------------------- Sitzung */
@@ -176,7 +185,7 @@ const Lerner = (() => {
     lernendeWaehlen: id => { D.aktiv = id; speichern(); beiAenderung.forEach(f => f()); },
     lernendeAnlegen: name => { const l = { id: neueId(), name }; D.lernende.push(l); D.aktiv = l.id; speichern(); beiAenderung.forEach(f => f()); return l; },
     fingerabdruck, stueckGeladen, stueck: () => fp, titel: () => fp && D.stuecke[fp] ? D.stuecke[fp].titel : "",
-    daten, werk, speichern,
+    daten, werk, kompetenz, speichern,
     sitzungBeginnen, sitzung: () => sitzung, phrase, erfassen, phraseBewerten,
     einstellungen: () => E, einstellungSetzen: (k, v) => { E[k] = v; einstellungenSpeichern(); },
     stueckZuruecksetzen: () => { const d = daten(); if (!d) return; d.phrasen = {}; d.noten = {}; d.versuche = []; d.zuletzt = null; speichern(); beiAenderung.forEach(f => f()); },
