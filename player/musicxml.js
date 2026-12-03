@@ -15,6 +15,12 @@
    Jede Note trägt neben Sekunden ihre Lage im Notentext: mi (Taktindex), rel
    (Viertel ab Taktanfang), staff (Notensystem, 0-basiert über alle Parts) und k
    (Index). Darüber findet die Notenanzeige den Notenkopf (Hervorhebung).
+
+   Seit 2026-12-03 (Editor für Phrasen und Fingersatz, ChatGPT-Gespräch 8:30):
+   n.finger = Fingersatz aus <technical><fingering> (1–5), n.xi = Index des
+   <note>-Elements in Dokumentreihenfolge (zum Zurückschreiben des Fingersatzes),
+   measures[i].q = Taktanfang in Vierteln, song.q2s() = Viertel → Sekunden,
+   song.tempo = erstes Tempo (BPM), song.moll = <mode>minor</mode>.
 */
 const MusicXML = (() => {
   const STEP = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -35,7 +41,7 @@ const MusicXML = (() => {
     if (!parts.length) throw new Error("keine Stimmen (part) in der Datei");
 
     const lenQ = [], takte = [], tempi = [], roh = [], gruppenInfo = [];
-    let fifths = null, staffBase = 0;
+    let fifths = null, moll = false, staffBase = 0, xi = -1;
     parts.forEach((part, pi) => {
       let div = 1, staves = 1;
       const offen = new Map();                       // staff|pitch → Note mit offenem Haltebogen
@@ -48,7 +54,7 @@ const MusicXML = (() => {
             const t = kind(c, "time");
             if (t && pi === 0) takte[mi] = { num: zahl(t, "beats", 4), den: zahl(t, "beat-type", 4) };
             const k = kind(c, "key");
-            if (k && fifths === null) fifths = zahl(k, "fifths", 0);
+            if (k && fifths === null) { fifths = zahl(k, "fifths", 0); moll = ((kind(k, "mode") || {}).textContent || "").trim() === "minor"; }
           } else if (c.tagName === "direction" || c.tagName === "sound") {
             const s = c.tagName === "sound" ? c : c.querySelector("sound");
             const bpm = s ? parseFloat(s.getAttribute("tempo")) : NaN;
@@ -56,6 +62,7 @@ const MusicXML = (() => {
           } else if (c.tagName === "backup") { pos -= zahl(c, "duration", 0);
           } else if (c.tagName === "forward") { pos += zahl(c, "duration", 0); maxPos = Math.max(maxPos, pos);
           } else if (c.tagName === "note") {
+            xi++;
             if (kind(c, "grace")) continue;          // Vorschlag: keine eigene Dauer
             const dur = zahl(c, "duration", 0);
             const start = kind(c, "chord") ? akkordStart : pos;
@@ -74,7 +81,10 @@ const MusicXML = (() => {
               if (!ties.includes("start")) offen.delete(key);
               continue;
             }
-            const n = { pitch, staff, mi, rel: rel0, endMi: mi, endRel: rel1 };
+            const fe = c.querySelector("notations > technical > fingering");
+            const finger = fe ? parseInt(fe.textContent, 10) : NaN;
+            const n = { pitch, staff, mi, rel: rel0, endMi: mi, endRel: rel1, xi };
+            if (finger >= 1 && finger <= 5) n.finger = finger;
             roh.push(n);
             if (ties.includes("start")) offen.set(key, n);
           }
@@ -116,7 +126,9 @@ const MusicXML = (() => {
     }));
     const notes = roh.map(n => {
       const q = absQ(n.mi, n.rel), q1 = absQ(n.endMi, n.endRel);
-      return { pitch: n.pitch, vel: 80, start: q2s(q), end: q2s(q1), g: n.staff, q, mi: n.mi, rel: n.rel, staff: n.staff };
+      const r = { pitch: n.pitch, vel: 80, start: q2s(q), end: q2s(q1), g: n.staff, q, q1, mi: n.mi, rel: n.rel, staff: n.staff, xi: n.xi };
+      if (n.finger) r.finger = n.finger;
+      return r;
     }).filter(n => n.end > n.start).sort((a, b) => a.start - b.start || a.pitch - b.pitch);
     if (!notes.length) throw new Error("keine Noten in der Datei");
     notes.forEach((n, k) => { n.k = k; });
@@ -124,17 +136,17 @@ const MusicXML = (() => {
     const measures = [], beats = [];
     for (let i = 0; i < lenQ.length; i++) {
       const { num, den } = takte[i];
-      measures.push({ start: q2s(startQ[i]), num, den });
+      measures.push({ start: q2s(startQ[i]), q: startQ[i], num, den });
       const beatQ = 4 / den, per = (den === 8 && num % 3 === 0 && num > 3) ? 3 : 1;   // 6/8 usw.: punktierte Viertel
       for (let b = 0; b * beatQ < lenQ[i] - 1e-9; b += per) beats.push({ t: q2s(startQ[i] + b * beatQ), down: b === 0 });
     }
-    measures.push({ start: q2s(startQ[lenQ.length]), num: 0, den: 0 });   // Wächter = Ende des letzten Takts
+    measures.push({ start: q2s(startQ[lenQ.length]), q: startQ[lenQ.length], num: 0, den: 0 });   // Wächter = Ende des letzten Takts
     groups.forEach((grp, i) => {
       const ps = notes.filter(n => n.g === i).map(n => n.pitch);
       grp.mean = ps.reduce((a, b) => a + b, 0) / Math.max(1, ps.length);
     });
     return { notes, groups, measures, beats, duration: Math.max(...notes.map(n => n.end)),
-             flats: (fifths || 0) < 0, fifths: fifths || 0,
+             flats: (fifths || 0) < 0, fifths: fifths || 0, moll, q2s, tempo: tk[0].bpm,
              lo: Math.min(...notes.map(n => n.pitch)), hi: Math.max(...notes.map(n => n.pitch)),
              titel: titelEl ? titelEl.textContent.trim() : "" };
   }

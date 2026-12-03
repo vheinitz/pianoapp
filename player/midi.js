@@ -28,7 +28,11 @@ const Midi = (() => {
   function nachricht(e) {
     const [st, d1, d2] = e.data, typ = st & 0xf0;
     if (typ === 0x90 && d2 > 0) anschlag(d1, d2, aufCtx(e.timeStamp || performance.now()));
-    else if (typ === 0x80 || typ === 0x90) M.gedrueckt.delete(d1);
+    else if (typ === 0x80 || typ === 0x90) {
+      M.gedrueckt.delete(d1);
+      // Loslassen merken (Dauer, Artikulation – analyse.js); seit 2026-12-03
+      for (let i = M.ev.length - 1; i >= 0; i--) if (M.ev[i].p === d1) { if (M.ev[i].ende === undefined) M.ev[i].ende = aufCtx(e.timeStamp || performance.now()); break; }
+    }
   }
 
   async function bereit() {
@@ -82,7 +86,7 @@ const Midi = (() => {
     letzteId: () => M.id,
     jetzt: () => ctx.currentTime,
     hoertGerade: () => [...M.gedrueckt].map(([p, v]) => ({ p, st: 0.4 + 0.6 * v / 127 })),
-    _test: (p, vel = 80, t = ctx.currentTime) => vel > 0 ? anschlag(p, vel, t) : M.gedrueckt.delete(p),
+    _test: (p, vel = 80, t = ctx.currentTime) => { if (vel > 0) anschlag(p, vel, t); else { M.gedrueckt.delete(p); for (let i = M.ev.length - 1; i >= 0; i--) if (M.ev[i].p === p) { if (M.ev[i].ende === undefined) M.ev[i].ende = t; break; } } },
     _testGeraet: name => { M.zugriff = M.zugriff || {}; M.geraete = [name]; },
   };
 })();

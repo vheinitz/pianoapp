@@ -8,7 +8,7 @@
    eine Hand, zwei Hände, „besonders ein Trainer für den Bassschlüssel“.
 
    Lernstand (localStorage "notenfall.kurs"), je Lernende(r) – dieselbe Person wie
-   im Lehrer (Lehrer.aktiveLernende), sonst „Ich“:
+   im Lernermodell (Lerner.lernende(), seit 2026-12-03; vorher der Lehrer):
      lektionen[id] = { versuche, beste (Quote auf Anhieb), letzte, hilfe 0–2, bestanden }
      toene["G|60"] = { r (auf Anhieb richtig), f (Fehler), t (Summe s), n }   Schlüssel|MIDI
      verwechslungen["G|60>62"] = Anzahl (gelesen 60, gespielt 62)
@@ -125,7 +125,7 @@ const Kurs = (() => {
   }
   const speichern = () => { try { localStorage.setItem(KEY, JSON.stringify(D)); } catch (e) {} };
   function person() {
-    const l = window.Lehrer && Lehrer.aktiveLernende ? Lehrer.aktiveLernende() : { id: "ich", name: "Ich" };
+    const l = window.Lerner ? Lerner.lernende() : { id: "ich", name: "Ich" };
     if (!D.personen[l.id]) D.personen[l.id] = { name: l.name, lektionen: {}, toene: {}, verwechslungen: {} };
     D.personen[l.id].name = l.name;
     return D.personen[l.id];
@@ -178,6 +178,8 @@ const Kurs = (() => {
   async function starten(id) {
     const lk = lektion(id); if (!lk) return;
     if (window.Lehrer && Lehrer.laeuft()) { alertBanner("Erst den Lehrer beenden"); return; }
+    if (window.Tutor && Tutor.laeuft()) Tutor.stopp();
+    if (window.Seiten) Seiten.zeigen("ueben");
     if (window.Lesen && Lesen.aktiv()) Lesen.stopp();
     if (!K.vorher && S.song && !S.song.lektion) K.vorher = { song: S.song, xml: sheet.xml, titel: document.title };
     if (K.ansichtVorher === null) K.ansichtVorher = S.ansicht;
@@ -248,7 +250,7 @@ const Kurs = (() => {
       const lk = lektion(K.laeuft);
       h += `<div class="erg"><b>${lk.titel}</b><div class="klein">${lk.text}</div>
             <div class="klein" style="margin-top:6px">Spiele die markierte Note bzw. den Akkord. → / Enter überspringt, Esc beendet.
-            Eingabe: ${window.Midi && Midi.aktiv() ? "🎹 USB-Klavier" : window.Hoeren && Hoeren.aktiv() ? "🎤 Mikrofon" : "Bildschirmtastatur (klicken) – USB-Klavier oder Mikrofon im Lehrer-Panel (T) einschalten"}</div>
+            Eingabe: ${window.Midi && Midi.aktiv() ? "🎹 USB-Klavier" : window.Hoeren && Hoeren.aktiv() ? "🎤 Mikrofon" : "Bildschirmtastatur (klicken) – USB-Klavier oder Mikrofon unter ⚙ einschalten"}</div>
             <div class="knoepfe"><button id="kStopp">■ Beenden</button>${geraeteKnoepfe()}</div></div>`;
     } else if (K.ergebnis) {
       const { id, r, st, verw } = K.ergebnis, lk = lektion(id);
@@ -282,19 +284,19 @@ const Kurs = (() => {
     if ($("kNaechste")) $("kNaechste").onclick = () => starten(ALLE[ALLE.findIndex(l => l.id === K.ergebnis.id) + 1].id);
     if ($("kWeiter")) $("kWeiter").onclick = () => starten(nx.id);
     if ($("kUsb")) $("kUsb").onclick = async () => {
-      try { await Midi.bereit(); localStorage.setItem("notenfall.midi", "1"); } catch (e) { alertBanner("USB-Klavier: " + e.message); }
+      await Geraete.midiSchalten(true);
       if (!Midi.aktiv()) alertBanner("Kein USB-Klavier gefunden – Kabel am USB-COMPUTER-Anschluss, Klavier an?");
       zeigen();
     };
     if ($("kMik")) $("kMik").onclick = async () => {
-      try { await Hoeren.bereit(); localStorage.setItem("notenfall.mikrofon", "1"); } catch (e) { alertBanner("Mikrofon: " + e.message); }
+      await Geraete.mikSchalten(true);
       zeigen();
     };
     if ($("kZurueck")) $("kZurueck").onclick = () => { zurueckZumStueck(); zeigen(); };
     box.querySelectorAll(".lk").forEach(d => d.onclick = () => starten(d.dataset.id));
     const cur = box.querySelector(".lk.cur"); if (cur) cur.scrollIntoView({ block: "nearest" });
   }
-  /* Eingabegerät direkt hier einschalten (dieselben Geräte-Einstellungen wie im Lehrer). */
+  /* Eingabegerät direkt hier einschalten (dieselben Geräte-Einstellungen wie unter ⚙, Geraete). */
   function geraeteKnoepfe() {
     if (window.Midi && Midi.aktiv()) return `<span class="klein" style="align-self:center">🎹 ${Midi.geraete().join(", ")}</span>`;
     return (window.Midi ? `<button id="kUsb" title="Digitalpiano per USB verbinden (Web MIDI) – exakt, erkennt auch falsche Töne">🎹 USB-Klavier</button>` : "") +
@@ -313,6 +315,8 @@ const Kurs = (() => {
     K.offen = auf === undefined ? !K.offen : auf;
     box.hidden = !K.offen;
     if (K.offen && window.Lehrer && !el.lehrer.hidden) Lehrer.panel(false);
+    if (K.offen && window.Tutor && Tutor.laeuft()) Tutor.stopp();      // Kurs und Tutor nicht gleichzeitig
+    if (K.offen && window.Seiten) Seiten.zeigen("ueben");
     if (!K.offen && !K.laeuft && (K.vorher || (S.song && S.song.lektion))) zurueckZumStueck();
     zeigen();
     window.dispatchEvent(new Event("resize"));

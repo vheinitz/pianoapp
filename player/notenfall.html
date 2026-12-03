@@ -13,6 +13,12 @@
   „brauchen wir eigentlich nicht“ – Hauptansicht ist das Notenblatt, die aktuelle
   Note wird „halbtransparent farbig“ markiert; der Notenfall bleibt als Ansicht.
 
+  Umbau 2026-12-03 (ChatGPT-Gespräch 8:30): „это ерунда полнейшая … надо его
+  убрать“ (der Lehrer mit festem Wiederholungsschema) – abgeschaltet, Code bleibt
+  (lehrer.js, in ⚙ wieder zuschaltbar); „все лишнее надо вынести, чтобы не
+  загружать интерфейс“ → Seiten (Tabs): Üben · Werk · Statistik · KI · ⚙.
+  Neues Üben: tutor.js (Tutormodell) auf lernermodell.js und analyse.js.
+
   Klang wird beim Abspielen synthetisiert; Tempoänderung ändert die Tonhöhe nicht.
   Hände = Notensysteme der Partitur (oben rechte, unten linke Hand).
 -->
@@ -22,7 +28,8 @@
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
                font: 14px/1.3 system-ui, sans-serif; overflow:hidden; }
   #app { display:flex; flex-direction:column; height:100%; }
-  #bar { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 12px;
+  /* flex:none – sonst staucht #main die umbrechende Leiste auf eine Zeile (2026-12-03) */
+  #bar { flex:none; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 12px;
          background:var(--panel); border-bottom:1px solid #333; }
   .grp { display:flex; align-items:center; gap:6px; }
   .grp > .lbl { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
@@ -69,8 +76,22 @@
   #app.noten #sheetWrap { flex:1; height:auto !important; cursor:default; }
   #app.noten #fall { flex:none; height:clamp(120px, 24vh, 210px); }
   #app.noten #status { top:3px; font-size:12px; }
-  #app.noten #drop { position:fixed; top:50px; bottom:0; left:0; right:0; background:var(--bg); }
+  #app.noten #drop { position:fixed; top:var(--barH, 50px); bottom:0; left:0; right:0; background:var(--bg); }
   #app.noten #drop.hidden { display:none; }
+  /* Seiten (Tabs) */
+  #tabs button { font-weight:600; }
+  #seiten { flex:1; min-width:0; overflow:auto; }
+  #seiten[hidden], .seite[hidden], .seite [hidden], #stage[hidden], #overview[hidden], button[hidden] { display:none !important; }
+  .seite { max-width:1100px; margin:0 auto; padding:14px 18px 40px; }
+  .seite h2 { font-size:18px; margin:6px 0 10px; }
+  .seite h3 { font-size:15px; margin:18px 0 6px; color:var(--acc); }
+  .seite .klein, .seite .lbl { color:var(--muted); font-size:12px; }
+  .seite .karte { background:var(--panel); border:1px solid #333; border-radius:8px; padding:10px 12px; margin:8px 0; }
+  .seite .zeile { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:5px 0; }
+  .seite table { border-collapse:collapse; font-size:13px; }
+  .seite td, .seite th { padding:3px 8px; border-bottom:1px solid #2c2c2c; text-align:left; vertical-align:top; }
+  .seite th { color:var(--muted); font-weight:500; }
+  #geraetInfo { font-size:12px; color:var(--muted); }
   .nh { position:absolute; border-radius:50%; pointer-events:none; transition:background .12s;
         background:rgba(40,140,255,.38); box-shadow:0 0 0 2px rgba(40,140,255,.55); }
   .nh.ok { background:rgba(40,200,90,.42); box-shadow:0 0 0 2px rgba(40,200,90,.6); }
@@ -80,6 +101,13 @@
 <body>
 <div id="app">
   <div id="bar">
+    <span class="seg" id="tabs" title="Seiten">
+      <button data-seite="ueben" class="on" title="Üben: Notenblatt und Tastatur">Üben</button>
+      <button data-seite="werk" title="Werk: Steckbrief, Lernplan, Editor für Phrasen und Fingersatz">Werk</button>
+      <button data-seite="statistik" title="Statistik: Fehler, Fehlerkarte, Verlauf">Statistik</button>
+      <button data-seite="ki" title="KI-Berater: Prompt für eine beliebige KI erzeugen, Antwort einlesen">KI</button>
+      <button data-seite="einst" title="Einstellungen: Eingabe, Klang, Üben, Lernende, Daten">⚙</button>
+    </span>
     <div class="grp">
       <input type="file" id="file" accept=".musicxml,.xml,.mxl" hidden>
       <button id="open" title="MusicXML-Datei öffnen (.musicxml, .xml, .mxl)">Öffnen…</button>
@@ -128,7 +156,10 @@
           <path d="M11.3 16V4.5" stroke-width="1.8"/></svg>
         <span class="count" id="sheetCount"></span>
       </button>
-      <button id="lehrerBtn" class="icon" title="Lehrer: Lernpfad üben (T)">
+      <button id="tutorBtn" disabled title="Üben mit Tutor: Phrase für Phrase, Schwachstellen im Wechsel, Tempo nach Können (T) – USB-Klavier oder Mikrofon nötig">🎓 Üben</button>
+      <span id="geraetInfo"></span>
+      <!-- alter Lehrer, abgeschaltet 2026-12-03; sichtbar nur, wenn in ⚙ wieder zugeschaltet -->
+      <button id="lehrerBtn" class="icon" hidden title="Lehrer (alt): Lernpfad üben">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
           <path d="M1.5 9L12 4l10.5 5L12 14z" fill="currentColor"/><path d="M6 11.5v4.5c2 2 10 2 12 0v-4.5M21 9.5v6"/></svg>
       </button>
@@ -156,11 +187,17 @@
       <div id="drop">
         <div>MusicXML-Datei hierher ziehen oder „Öffnen…“</div>
         <div class="hint">… oder mit „📖 Kurs“ Noten lesen lernen.</div>
-        <div class="hint">Leertaste Play/Pause · ←/→ Takt zurück/vor · ↑/↓ Tempo ±5 % · L Schleife · A/B Schleifengrenzen · M Metronom · V Ansicht · S Schrittweise · W Warten · H Tastenhilfe · N Notenzeilen · T Lehrer · K Kurs · Pos1 Anfang</div>
+        <div class="hint">Leertaste Play/Pause · ←/→ Takt zurück/vor · ↑/↓ Tempo ±5 % · L Schleife · A/B Schleifengrenzen · M Metronom · V Ansicht · S Schrittweise · W Warten · H Tastenhilfe · N Notenzeilen · T Üben mit Tutor · K Kurs · Pos1 Anfang</div>
       </div>
     </div>
   </div>
   <aside id="lehrer" hidden></aside>
+  <div id="seiten" hidden>
+    <section class="seite" id="seiteWerk" hidden></section>
+    <section class="seite" id="seiteStatistik" hidden></section>
+    <section class="seite" id="seiteKi" hidden></section>
+    <section class="seite" id="seiteEinst" hidden></section>
+  </div>
   </div>
   <canvas id="overview" title="Klicken zum Springen"></canvas>
 </div>
@@ -428,7 +465,7 @@ function tick() {
     const reps = parseInt(el.reps.value) || 0;
     if (reps > 0 && S.pass >= reps) {
       S.finished = true; pause(); S.pos = la;
-      if (!window.Lehrer || !Lehrer.laeuft()) { banner("Fertig: " + reps + " Durchgänge"); setTimeout(() => banner(""), 2000); }
+      if (!(window.Lehrer && Lehrer.laeuft()) && !(window.Tutor && Tutor.laeuft())) { banner("Fertig: " + reps + " Durchgänge"); setTimeout(() => banner(""), 2000); }
       return;
     }
     const ramp = parseFloat(el.ramp.value) || 0;
@@ -448,6 +485,8 @@ function passText() {
 /* ================================================================ drawing */
 
 const el = Object.fromEntries([...document.querySelectorAll("[id]")].map(e => [e.id, e]));
+// #drop liegt in der Notenansicht fixed unter der Leiste; die Leiste bricht je nach Breite um (2026-12-03)
+new ResizeObserver(() => el.app.style.setProperty("--barH", el.bar.offsetHeight + "px")).observe(el.bar);
 const view = el.view, vctx = view.getContext("2d");
 const ov = el.overview, octx = ov.getContext("2d");
 let geo = null;
@@ -639,7 +678,13 @@ function stueckLaden(text, name, opt = {}) {
   sheet.sys = sheet.mi = -1;
   sheet.zoomLektion = opt.zoom || 0;
   loadSheetText(text);
-  if (window.Lehrer && !opt.lektion) Lehrer.stueckGeladen(name);
+  if (!opt.lektion) {
+    S.stueckText = text; S.stueckName = name;
+    if (window.Lerner) Lerner.stueckGeladen(song, name);
+    if (window.Lehrer) Lehrer.stueckGeladen(name);
+  }
+  el.tutorBtn.disabled = !!opt.lektion;
+  window.dispatchEvent(new CustomEvent("stueck", { detail: { lektion: !!opt.lektion } }));
   return true;
 }
 function alertBanner(t) { banner(t); setTimeout(() => banner(""), 3000); }
@@ -956,7 +1001,7 @@ document.addEventListener("keydown", e => {
   else if (k === "a" || k === "A") el.setA.onclick();
   else if (k === "b" || k === "B") el.setB.onclick();
   else if ((k === "n" || k === "N") && !el.sheetBtn.disabled) el.sheetBtn.onclick();
-  else if ((k === "t" || k === "T") && window.Lehrer) Lehrer.panel();
+  else if ((k === "t" || k === "T") && window.Tutor && !el.tutorBtn.disabled) el.tutorBtn.onclick();
   else if (k === "v" || k === "V") ansichtSetzen(S.ansicht === "noten" ? "fall" : "noten");
   else if (k === "h" || k === "H") el.hilfeBtn.onclick();
   else if (k === "w" || k === "W") el.wartenBtn.onclick();
@@ -1048,6 +1093,28 @@ const Warten = (() => {
   };
 })();
 
+/* Seiten (Tabs). Üben = Notenblatt + Tastatur (+ Kurs-Panel); die anderen Seiten
+   füllen den Hauptbereich. Module melden sich mit Seiten.beiZeigen(name, fn) an. */
+const Seiten = (() => {
+  const P = { aktuell: "ueben", fn: {} };
+  const ID = { werk: "seiteWerk", statistik: "seiteStatistik", ki: "seiteKi", einst: "seiteEinst" };
+  function zeigen(name) {
+    if (name !== "ueben" && S.playing) pause();
+    P.aktuell = name;
+    el.tabs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.seite === name));
+    el.stage.hidden = name !== "ueben"; el.overview.hidden = name !== "ueben";
+    el.seiten.hidden = name === "ueben";
+    for (const [n, id] of Object.entries(ID)) el[id].hidden = n !== name;
+    const kurs = document.getElementById("kurs");
+    if (kurs) kurs.style.display = name === "ueben" ? "" : "none";
+    el.lehrer.style.display = name === "ueben" ? "" : "none";
+    (P.fn[name] || []).forEach(f => { try { f(); } catch (e) { console.error(e); } });
+    if (name === "ueben") window.dispatchEvent(new Event("resize"));
+  }
+  el.tabs.querySelectorAll("button").forEach(b => b.onclick = () => zeigen(b.dataset.seite));
+  return { zeigen, aktuell: () => P.aktuell, beiZeigen: (n, f) => (P.fn[n] = P.fn[n] || []).push(f), el: n => el[ID[n]] };
+})();
+
 // drag & drop anywhere
 document.addEventListener("dragover", e => { e.preventDefault(); el.drop.classList.add("over"); });
 document.addEventListener("dragleave", () => el.drop.classList.remove("over"));
@@ -1089,9 +1156,16 @@ requestAnimationFrame(draw);
 <script src="musicxml.js"></script>
 <script src="hoeren.js"></script>
 <script src="midi.js"></script>
-<script src="lehrer.js"></script>
+<!-- lehrer.js: abgeschaltet 2026-12-03, wird nur bei ⚙ „Alten Lehrer zuschalten“ nachgeladen -->
+<script src="lernermodell.js"></script>
+<script src="analyse.js"></script>
 <script src="lesen.js"></script>
 <script src="uebungen.js"></script>
 <script src="kurs.js"></script>
+<script src="einstellungen.js"></script>
+<script src="tutor.js"></script>
+<script src="statistik.js"></script>
+<script src="werk.js"></script>
+<script src="ki.js"></script>
 </body>
 </html>
