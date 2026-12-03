@@ -201,7 +201,7 @@ const Katalog = (() => {
       const gs = { rechts: [0], links: [1], beide: [0, 1] }[u.hand || "beide"] || [0, 1];
       return Tutor.uebung({ titel: u.titel, t0: s.measures[a - 1].start, t1: s.measures[b].start, tempo: clamp(u.tempo_prozent ?? 70, 20, 150),
         gruppen: gs.filter(g => g < s.groups.length).length ? gs.filter(g => g < s.groups.length) : [0], wdh: u.wiederholungen ?? 3, tol: opt.tol, einmal: opt.einmal,
-        quelle: opt.quelle || "uebung", info: opt.info || `T. ${a}${b > a ? "–" + b : ""}` });
+        quelle: opt.quelle || "uebung", aufTon: opt.aufTon, info: opt.info || `T. ${a}${b > a ? "–" + b : ""}` });
     }
     const r = KI.pruefen(u, S.song || { measures: [{}, {}], groups: [{}, {}] });
     if (r.fehler.length) { alertBanner(r.fehler[0]); return null; }
@@ -213,7 +213,7 @@ const Katalog = (() => {
     S.song.lektion = "katalog";
     await new Promise(res => setTimeout(res, 300));
     const erg = await Tutor.uebung({ titel: u.titel || "Übung", t0: 0, t1: S.song.duration + 0.01, tempo: 100, gruppen: S.song.groups.map((g, i) => i),
-      wdh: u.wiederholungen ?? 3, tol: opt.tol, einmal: opt.einmal, quelle: opt.quelle || "uebung", info: opt.info || KI.beschreibung(u) });
+      wdh: u.wiederholungen ?? 3, tol: opt.tol, einmal: opt.einmal, quelle: opt.quelle || "uebung", aufTon: opt.aufTon, info: opt.info || KI.beschreibung(u) });
     if (!opt.bleiben) zurueck();
     return erg;
   }

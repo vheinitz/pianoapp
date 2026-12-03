@@ -120,6 +120,22 @@ const Kompetenz = (() => {
     P.zuletzt = z;
     Lerner.speichern();
   }
+  /* Kurs „Noten lesen“ (Schrittweise, lesen.js): Notenlesen je Schlüssel aus „auf Anhieb“,
+     Rhythmus aus den gemessenen Abständen – so füllt auch der liedunabhängige Kurs das Profil. */
+  function ausLesen(r, quelle = "kurs") {
+    if (!r || !r.liste) return;
+    const P = Lerner.kompetenz(), z = new Date().toISOString(), s = Lerner.sitzung() || z.slice(0, 13), add = {};
+    const plus = (k, n, f) => { const a = add[k] || (add[k] = { n: 0, f: 0 }); a.n += n; a.f += f; };
+    for (const x of r.liste) for (const n of x.noten) plus((n.staff ?? 0) % 2 === 1 ? "notenlesenF" : "notenlesenG", 1, x.ersterVersuch ? 0 : 1);
+    if (r.rhythmus !== null && r.rhythmus !== undefined && r.rhythmusPaare) plus("rhythmus", r.rhythmusPaare, Math.round((1 - r.rhythmus) * r.rhythmusPaare));
+    for (const [k, a] of Object.entries(add)) {
+      const e = P.komp[k] || (P.komp[k] = { b: [], stufe: null, stufeZeit: null });
+      let b = e.b.find(x => x.s === s && x.st === quelle);
+      if (!b) { b = { s, st: quelle, z, n: 0, f: 0, q: quelle }; e.b.push(b); if (e.b.length > 40) e.b.shift(); }
+      b.n += a.n; b.f += Math.min(a.f, a.n); b.z = z;
+    }
+    P.zuletzt = z; Lerner.speichern();
+  }
 
   /* ------------------------------------------------ Stand */
   const STAND = { "nicht messbar": "#555", "nicht eingeführt": "#3a3a3a", "zu wenig Daten": "#5a5a5a", "in Entwicklung": "#a8902e", "wird sicherer": "#7fa83a", "sicher": "#4caf50" };
@@ -218,7 +234,7 @@ const Kompetenz = (() => {
     const Q = await Geraete.bereit();
     if (!Q) { alertBanner("Für den Test: USB-Klavier oder Mikrofon unter ⚙ einschalten"); Seiten.zeigen("einst"); return; }
     testLaeuft = true;
-    const P = Lerner.kompetenz(), ergebnis = [];
+    const P = Lerner.kompetenz(), ergebnis = [], fertig = [];
     try {
       for (const [ki, key] of keys.entries()) {
         const e = P.komp[key] || (P.komp[key] = { b: [], stufe: null, stufeZeit: null });
@@ -227,7 +243,7 @@ const Kompetenz = (() => {
         for (let n = 0; n < 5; n++) {
           const u = Katalog.aufgabe(key, L, Date.now() % 1000 + n);
           u.titel = `${titel}: ${KOMP[key].name} (${ki + 1}/${keys.length}), Aufgabe ${n + 1}`;
-          const r = await Katalog.starten(u, { einmal: true, bleiben: true, tol: TOL[key] ?? 0.25, quelle: "test", info: `Stufe ${L} · ${KI.beschreibung(u)}` });
+          const r = await Katalog.starten(u, { einmal: true, bleiben: true, aufTon: true, tol: TOL[key] ?? 0.25, quelle: "test", info: `Stufe ${L} · ${KI.beschreibung(u)}` });
           if (!r) throw "abbruch";
           const ok = bestanden(key, r.rs[0]); items.push({ stufe: L, ok });
           if (ok) { lo = Math.max(lo, L); erfolge[L] = (erfolge[L] || 0) + 1; } else hi = Math.min(hi, L);
@@ -244,7 +260,7 @@ const Kompetenz = (() => {
         e.stufe = lo; e.stufeZeit = new Date().toISOString(); e.stufeSicher = items.length >= 3 ? "mittel" : "niedrig";
         P.tests.push({ z: e.stufeZeit, komp: key, stufe: lo, items }); if (P.tests.length > 200) P.tests.shift();
         Lerner.speichern();
-        ergebnis.push(`${KOMP[key].kurz}: ${lo ? "Stufe " + lo : "unter Stufe 1"}`);
+        ergebnis.push(`${KOMP[key].kurz}: ${lo ? "Stufe " + lo : "unter Stufe 1"}`); fertig.push({ k: key, stufe: lo });
       }
       alertBanner("Ergebnis – " + ergebnis.join(" · "));
     } catch (e) {
@@ -252,7 +268,45 @@ const Kompetenz = (() => {
       else alertBanner("Test abgebrochen" + (ergebnis.length ? " – gespeichert: " + ergebnis.join(" · ") : ""));
     } finally {
       testLaeuft = false; Katalog.zurueck();
+      if (fertig.length) {             // Ergebnis mit Übungsvorschlägen auf der Seite Statistik (2026-12-03)
+        P.letzterTest = { z: new Date().toISOString(), titel, liste: fertig, soll: S.song && !S.song.lektion ? anforderung(S.song).A : null };
+        Lerner.speichern(); Seiten.zeigen("statistik");
+      }
     }
+  }
+
+  /* ------------------------------------------------ Vorschläge nach dem Test */
+  /* Auftrag 2026-12-03: „NAch eignungstest übungen vorschlagen (können aus dem Kurs sein oder
+     intensiver für die Schwäche)“. Schwächste Kompetenzen zuerst (unter der Anforderung des
+     geladenen Stücks vor allem); je Kompetenz die nächsten nicht bestandenen Kurs-Lektionen
+     und eine intensivere Aufgabe eine Stufe über dem Ergebnis (5 Wiederholungen). */
+  const KURS = { notenlesenG: ["1.", "2.", "3."], notenlesenF: ["6."], akkorde: ["4.", "5."], koordination: ["7."] };
+  function vorschlaege(T) {
+    const soll = T.soll || {};
+    return T.liste.filter(x => x.stufe < 5 || (soll[x.k] && x.stufe < soll[x.k]))
+      .sort((a, b) => ((soll[b.k] || 0) - b.stufe) - ((soll[a.k] || 0) - a.stufe) || a.stufe - b.stufe).slice(0, 4)
+      .map(x => {
+        const kurs = window.Kurs && KURS[x.k] ? Kurs.lektionen().filter(l => KURS[x.k].some(p => l.id.startsWith(p)) && !Kurs.stand(l.id).bestanden).slice(0, 2) : [];
+        const intensiv = { ...Katalog.aufgabe(x.k, clamp(x.stufe + 1, 1, 5)), wiederholungen: 5 }; intensiv.titel = `Intensiv: Stufe ${clamp(x.stufe + 1, 1, 5)}`;
+        const festigen = x.stufe >= 1 ? { ...Katalog.aufgabe(x.k, x.stufe), titel: `Festigen: Stufe ${x.stufe}` } : null;
+        return { ...x, kurs, uebungen: [festigen, intensiv].filter(Boolean) };
+      });
+  }
+  function testKarte() {
+    const P = Lerner.kompetenz(), T = P.letzterTest;
+    if (!T || tage(T.z) > 14) return null;
+    const V = vorschlaege(T);
+    const div = document.createElement("div"); div.className = "karte komp";
+    div.innerHTML = `<h3 style="margin-top:0">Ergebnis: ${esc(T.titel)} vom ${datum(T.z)} <button id="kTestWeg" title="Ausblenden" style="float:right">✕</button></h3>
+      <div>${T.liste.map(x => `${esc(KOMP[x.k].kurz)}: <b>${x.stufe ? "Stufe " + x.stufe : "unter Stufe 1"}</b>${T.soll && T.soll[x.k] ? ` <span class="klein">(Stück verlangt ${T.soll[x.k]})</span>` : ""}`).join(" · ")}</div>
+      ${V.length ? `<h4 style="margin:10px 0 4px">Vorgeschlagen</h4>` + V.map((v, i) => `<div class="prio"><b>${esc(KOMP[v.k].name)}</b> <span class="klein">– Stufe ${v.stufe}</span>
+          <div class="zeile">${v.kurs.map(l => `<button data-kurs="${l.id}" title="${esc(l.text)}">📖 Kurs ${l.id} ${esc(l.titel)}</button>`).join(" ")}
+            ${v.uebungen.map((u, j) => `<button data-v="${i}" data-u="${j}" title="${esc(KI.beschreibung(u))}">${esc(u.titel)}</button>`).join(" ")}</div></div>`).join("")
+        : `<p class="klein">Alles auf der höchsten Stufe – nichts vorzuschlagen.</p>`}`;
+    div.querySelectorAll("button[data-kurs]").forEach(b => b.onclick = () => { Kurs.panel(true); Kurs.starten(b.dataset.kurs); });
+    div.querySelectorAll("button[data-u]").forEach(b => b.onclick = () => Katalog.starten(V[+b.dataset.v].uebungen[+b.dataset.u]));
+    div.querySelector("#kTestWeg").onclick = () => { P.letzterTest = null; Lerner.speichern(); div.remove(); };
+    return div;
   }
 
   /* ------------------------------------------------ Prioritäten (Jetzt wichtig) */
@@ -318,6 +372,7 @@ const Kompetenz = (() => {
     div.querySelector("#kTest").onclick = () => test(Object.keys(KOMP));
     if (div.querySelector("#kVor")) div.querySelector("#kVor").onclick = () => Seiten.zeigen("werk");
     box.prepend(div);
+    const tk = testKarte(); if (tk) box.prepend(tk);
   }
 
   /* ------------------------------------------------ Seite Werk: Voraussetzungen */
@@ -369,7 +424,7 @@ const Kompetenz = (() => {
   });
 
   Seiten.beiZeigen("statistik", () => { try { statistikKarte(); } catch (e) { console.error(e); } });
-  return { KOMP, kontext, ursache, ursacheFuerTakte, beobachten, stand, nachgewiesen, anforderung, bereitschaft, prioritaeten, uebungenFuer,
+  return { KOMP, kontext, ursache, ursacheFuerTakte, beobachten, ausLesen, vorschlaege, stand, nachgewiesen, anforderung, bereitschaft, prioritaeten, uebungenFuer,
            test, bestanden, werkKarte, statistikKarte, laeuft: () => testLaeuft };
 })();
 window.Kompetenz = Kompetenz;

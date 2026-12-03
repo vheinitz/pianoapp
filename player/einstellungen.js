@@ -69,7 +69,7 @@ const Einstellungen = (() => {
       <div class="zeile" id="eNotenfall"></div>
       <div class="zeile" id="eSchleife"></div>
     </div>
-    <div class="karte"><h3 style="margin-top:0">Üben mit Tutor</h3>
+    <div class="karte"><h3 style="margin-top:0">Üben mit Tutor und Kurs</h3>
       <div id="eTutor"></div>
       <div class="klein">Beherrschungsstufen je Phrase: 1 Kennenlernen · 2 Erarbeiten · 3 Sicher · 4 Gefestigt · 5 Beherrscht.
         Toleranz = erlaubte Abweichung des Einsatzes in Prozent eines Schlags; Mindesttempo = für einen sauberen Durchgang auf dieser Stufe.
@@ -117,6 +117,10 @@ const Einstellungen = (() => {
     const E = Lerner.einstellungen(), t = $("eTutor");
     const zahl = (k, txt, min, max, step) => `<label class="zeile"><span style="min-width:260px">${txt}</span><input type="number" data-k="${k}" min="${min}" max="${max}" step="${step}" value="${E[k]}"></label>`;
     const haken = (k, txt) => `<label class="zeile"><input type="checkbox" data-k="${k}" ${E[k] ? "checked" : ""}> ${txt}</label>`;
+    // Kurs (liedunabhängig): Mindestwerte für „bestanden“ und Rhythmus-Toleranz, seit 2026-12-03
+    const kurs = `<div class="lbl" style="margin-top:10px">Kurs „Noten lesen“ – bestanden, wenn beide Mindestwerte erreicht sind</div>` +
+      zahl("kursNoten", "Noten auf Anhieb mindestens (%)", 50, 100, 5) + zahl("kursRhythmus", "Rhythmus mindestens (%)", 0, 100, 5) +
+      zahl("kursToleranz", "Rhythmus-Toleranz ± (% eines Schlags)", 5, 50, 5) + haken("kursAuto", "Nach Bestehen automatisch zur nächsten Lektion");
     let h = zahl("startTempo", "Starttempo neuer Phrasen (%)", 20, 100, 5) + zahl("pauseTage", "Kontrolldurchgang nach Pause ab (Tagen)", 1, 60, 1) +
             haken("metronom", "Metronom bei Versuchen (nicht mit Mikrofon)") + haken("einzaehlen", "Einzähler vor jedem Versuch") + haken("sprache", "Ansagen vorlesen");
     h += `<table style="margin-top:6px"><tr><th>Stufe</th>${[1, 2, 3, 4, 5].map(s => `<th>${s} ${Lerner.STUFEN[s]}</th>`).join("")}</tr>
@@ -130,7 +134,7 @@ const Einstellungen = (() => {
             <button id="eLehrerHoer" title="Beispielsatz anhören">▶ Beispiel</button></div>
           <div class="klein" id="eLehrerText" style="margin:-2px 0 6px">${(L[E.lehrer] || L.coach).text}. Alle Profile nutzen dieselbe Diagnose und dieselben Übungen – sie unterscheiden sich nur darin, wie oft und wie stark sie eingreifen. Sprechen setzt „Ansagen vorlesen“ voraus.</div>` + h;
     }
-    t.innerHTML = h;
+    t.innerHTML = h + kurs;
     t.querySelectorAll("#eLehrerWahl button").forEach(b => b.onclick = () => { Lerner.einstellungSetzen("lehrer", b.dataset.l); tutorZeigen(); });
     if ($("eLehrerHoer")) $("eLehrerHoer").onclick = () => {
       const x = Tutor.lehrer(), s = x.saetze;

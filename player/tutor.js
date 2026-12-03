@@ -190,7 +190,7 @@ const Tutor = (() => {
   /* Ein Durchgang über [t0, t1) der Songzeit im Tempo tempo (%).
      modus: spielen (geübte Hand stumm, wird gemessen) | vorspielen | gemeinsam (geübte Hand klingt mit, gemessen)
             | finden (Warten: ohne Tempo, hält an jedem Akkord) → { rec, anker, speed, daneben? } */
-  async function durchgang(tok, t0, t1, tempo, modus) {
+  async function durchgang(tok, t0, t1, tempo, modus, opt = {}) {
     pause();
     const gs = geuebt(), snap = T.schnappschuss;
     S.song.groups.forEach((g, i) => { g.mode = gs.includes(i) ? (modus === "vorspielen" || modus === "gemeinsam" ? "play" : "show") : snap.modes[i]; });
@@ -206,7 +206,9 @@ const Tutor = (() => {
     const letzte = C.length ? C[C.length - 1].t : t0;
     const stopp = Math.min(t1, letzte + schlagBei(letzte)) + 0.05;
     let lead = 0.4;
-    if (E.einzaehlen && modus !== "finden") {        // ein Takt Einzähler im Takt der Startstelle
+    const messen = modus === "spielen" || modus === "gemeinsam";
+    const aufTon = !!opt.aufTon && messen && !!T.Q;
+    if (E.einzaehlen && modus !== "finden" && !aufTon) {        // ein Takt Einzähler im Takt der Startstelle
       const ms = S.song.measures, m = ms[clamp(lowerBound(ms, t0 + 1e-6, x => x.start) - 1, 0, ms.length - 2)];
       const per = (m.den === 8 && m.num % 3 === 0 && m.num > 3) ? 3 : 1, zahl = Math.max(2, Math.round(m.num / per));
       const d = schlagBei(t0) / S.speed, a = ctx.currentTime + 0.1;
@@ -214,9 +216,30 @@ const Tutor = (() => {
       lead = 0.04 + zahl * d;
     }
     const daneben0 = Warten.daneben();
-    const messen = modus === "spielen" || modus === "gemeinsam";
-    if (messen && T.Q) T.Q.start();
-    play(lead);
+    if (aufTon) {
+      /* Start mit dem ersten gespielten Ton statt Einzähler (Einstufungstest, 2026-12-03:
+         „warten auf erste note erst dann starten“): Aufnahme läuft, der erste Anschlag legt
+         fest, wo der erste Einsatz liegt; das Tempo zählt ab dort. */
+      T.Q.start();
+      const ab = T.Q.letzteId(), ziel = C.length ? Math.max(...C[0].ns.map(n => n.pitch)) : null;
+      const vorher = [T.text, T.grund];
+      T.text = "Bereit – spiel den ersten Ton, dann geht es los"; T.grund = ziel !== null ? `Erster Ton: ${tonName(ziel)}. Danach im Tempo weiter.` : ""; anzeigen();
+      const e = await new Promise((res, rej) => {
+        const iv = setInterval(() => {
+          if (T.tok !== tok) { clearInterval(iv); rej(ABBRUCH); return; }
+          const a = T.Q.anschlaege(ab); if (a.length) { clearInterval(iv); res(a[0]); }
+        }, 15);
+      });
+      [T.text, T.grund] = vorher; anzeigen();
+      const s0 = C.length ? C[0].t : t0;
+      S.pos = s0; play(0);
+      S.anchor = { song: s0, ctx: e.t };
+      S.next = lowerBound(S.song.notes, s0 + 0.03, n => n.start);          // ersten Einsatz nicht noch einmal auslösen
+      S.nextBeat = lowerBound(S.song.beats, s0 + 1e-3, b => b.t);
+    } else {
+      if (messen && T.Q) T.Q.start();
+      play(lead);
+    }
     const anker = { ...S.anchor }, speed = S.speed;
     let rec = null;
     // gleichzeitige Rückmeldung (Mentor): falschen Ton sofort benennen – „здесь ноту соль не попал“
@@ -488,7 +511,7 @@ const Tutor = (() => {
       const n = spec.einmal ? 1 : clamp(spec.wdh || 3, 1, 20) * 2;
       for (let i = 0; i < n; i++) {
         await sage(spec.einmal ? spec.titel : `${spec.titel} – Durchgang ${i + 1}`, spec.grund || `Tempo ${Math.round(spec.tempo)} %, ${handText()}.`, tok, i ? undefined : "neu");
-        const d = await durchgang(tok, spec.t0, spec.t1, spec.tempo, "spielen");
+        const d = await durchgang(tok, spec.t0, spec.t1, spec.tempo, "spielen", { aufTon: spec.aufTon });
         const r = auswerten(d, spec.t0, spec.t1, 2, spec.tol);
         rs.push(r);
         if (window.Kompetenz) Kompetenz.beobachten(r, geuebt(), { quelle: spec.quelle || "uebung", tempo: spec.tempo });

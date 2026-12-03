@@ -47,6 +47,7 @@ const Lerner = (() => {
     toleranz: [0, 0.30, 0.20, 0.12, 0.07, 0.04],   // je Stufe, Anteil eines Schlags
     tempoZiel: [0, 0, 60, 80, 100, 100],           // je Stufe, % des Originaltempos
     startTempo: 60, pauseTage: 3, metronom: true, einzaehlen: true, sprache: false, lehrer: "coach",
+    kursNoten: 100, kursRhythmus: 90, kursToleranz: 25, kursAuto: true,   // Kurs: Mindestwerte in %, Toleranz in % eines Schlags (2026-12-03)
   };
   const leer = () => ({ version: 1, lernende: [], aktiv: null, stuecke: {}, daten: {} });
   const lies = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k) || "null"); return v ?? def; } catch (e) { return def; } };

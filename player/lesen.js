@@ -51,6 +51,8 @@ const Lesen = (() => {
     const c = L.schritte[L.k];
     L.treffer = new Map(); L.fehler = 0; L.seit = ctx ? ctx.currentTime : 0; L.t0 = performance.now();
     L.gezeigt = L.opt.hilfe >= 2; L.zustand = "";
+    // nächster Ton darf gleich nach dem letzten Treffer kommen (flüssiges Spiel, Rhythmusmessung)
+    if (L.okT !== null && L.okT !== undefined) L.seit = L.okT + (L.quellen[0] === window.Hoeren ? 0.15 : 0.06);
     S.pos = c.t;                                         // Notenblatt folgt (Takt, System)
     if (L.opt.vorspielen) klang(c.ps);
   }
@@ -58,6 +60,7 @@ const Lesen = (() => {
   function weiterSchalten(ok) {
     const c = L.schritte[L.k];
     L.liste.push({ ps: c.ps.slice(), noten: c.noten.map(n => ({ p: n.pitch, staff: n.staff })), fehler: L.fehler, zeit: (performance.now() - L.t0) / 1000,
+                   t: ok ? L.okT : null, soll: c.t,
                    ersterVersuch: ok && L.fehler === 0 && !L.hilfeGespielt, uebersprungen: !ok });
     L.hilfeGespielt = false;
     L.k++;
@@ -100,8 +103,27 @@ const Lesen = (() => {
     }
     if (c.ps.every(p => L.treffer.has(p))) {
       L.zustand = "ok"; L.gruen = performance.now() + 220;
+      L.okT = Math.min(...c.ps.map(p => L.treffer.get(p)));   // Einsatz = erster Ton des Griffs
       L.seit = (ctx ? ctx.currentTime : 0) + 0.15;        // Nachklang nicht dem nächsten Schritt zurechnen
     }
+  }
+  /* Rhythmus ohne festes Tempo (2026-12-03, Auftrag: „nicht nur die treffsicherheit, sondern
+     auch den rythmus testen“): Abstände zwischen den Einsätzen werden mit den notierten Abständen
+     verglichen; das eigene Tempo ist der Median des Verhältnisses gespielt/notiert. Ein Abstand
+     zählt als richtig, wenn er um höchstens tol Schläge abweicht. Suchen und Zögern senken den
+     Wert – gemessen wird flüssiges Lesen im Takt, kein Metronom nötig. */
+  function rhythmus(liste, schlag, tol) {
+    const paare = [];
+    for (let i = 1; i < liste.length; i++) {
+      const a = liste[i - 1], b = liste[i];
+      if (a.t === null || b.t === null || a.uebersprungen || b.uebersprungen) continue;
+      const soll = b.soll - a.soll; if (soll <= 1e-3) continue;
+      paare.push({ ist: b.t - a.t, soll });
+    }
+    if (paare.length < 2) return { rhythmus: null, rhythmusPaare: paare.length, bpm: null };
+    const v = paare.map(p => p.ist / p.soll).sort((x, y) => x - y), f = v[v.length >> 1];    // gespielte s je notierte s
+    const ok = paare.filter(p => Math.abs(p.ist / f - p.soll) / schlag <= tol).length;
+    return { rhythmus: ok / paare.length, rhythmusPaare: paare.length, bpm: Math.round(60 / (schlag * f)), toleranz: tol };
   }
   const naechster = (ps, p) => ps.reduce((a, b) => Math.abs(b - p) < Math.abs(a - p) ? b : a, ps[0]);
 
@@ -117,6 +139,7 @@ const Lesen = (() => {
                 liste: L.liste, verwechslungen: L.verwechslungen, abgebrochen: abbruch,
                 quelle: L.quellen[0] === window.Midi ? "midi" : L.quellen[0] === window.Hoeren ? "mikrofon" : "klick" };
     r.quote = r.schritte ? r.ersterVersuch / r.schritte : 0;
+    Object.assign(r, rhythmus(L.liste, L.schlag, L.opt.toleranz ?? 0.25));
     el.lesenBtn.classList.remove("on");
     banner("");
     const res = L.res; L.res = null;
@@ -132,7 +155,8 @@ const Lesen = (() => {
     L.schritte = schritteAus(song, L.opt.groups, L.opt.von ?? 0, L.opt.bis ?? Infinity);
     if (!L.schritte.length) { alertBanner("Keine Noten zum Lesen im gewählten Bereich"); return Promise.resolve(null); }
     L.quellen = quellen(); L.ab = new Map(L.quellen.map(Q => [Q, Q.letzteId()]));
-    L.k = 0; L.liste = []; L.verwechslungen = []; L.hilfeGespielt = false; L.an = true;
+    L.k = 0; L.liste = []; L.verwechslungen = []; L.hilfeGespielt = false; L.an = true; L.okT = null;
+    L.schlag = 60 / (song.tempo || 60);
     el.lesenBtn.classList.add("on");
     schrittBeginnen();
     L.iv = setInterval(pruefen, 20);
@@ -149,10 +173,12 @@ const Lesen = (() => {
     // ohne Schleife ab dem Takt der aktuellen Position („von der Stelle üben“, 2026-12-03)
     const ms = S.song.measures, ab = ms[clamp(lowerBound(ms, S.pos + 1e-6, m => m.start) - 1, 0, ms.length - 2)].start;
     const [von, bis] = S.loop ? loopRange() : [S.pos > 0.05 ? ab : 0, Infinity];
-    const r = await start(S.song, { groups, von, bis, hilfe: S.hilfe ? 2 : 1, zusammen: true });   // 2026-12-02: Akkorde zusammen
+    const tol = window.Lerner ? Lerner.einstellungen().kursToleranz / 100 : 0.25;
+    const r = await start(S.song, { groups, von, bis, hilfe: S.hilfe ? 2 : 1, zusammen: true, toleranz: tol });   // 2026-12-02: Akkorde zusammen
     if (!r) return;
     banner(`${r.gespielt} / ${r.schritte} Schritte · ${Math.round(100 * r.quote)} % auf Anhieb richtig` +
            (r.uebersprungen ? ` · ${r.uebersprungen} übersprungen` : "") +
+           (r.rhythmus !== null ? ` · Rhythmus ${Math.round(100 * r.rhythmus)} % (♩ ≈ ${r.bpm})` : "") +
            (r.zeitMedian !== null ? `\nim Mittel ${r.zeitMedian.toFixed(1)} s je Schritt` : ""));
     setTimeout(() => banner(""), 4000);
   }

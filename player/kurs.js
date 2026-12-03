@@ -12,8 +12,14 @@
      lektionen[id] = { versuche, beste (Quote auf Anhieb), letzte, hilfe 0–2, bestanden }
      toene["G|60"] = { r (auf Anhieb richtig), f (Fehler), t (Summe s), n }   Schlüssel|MIDI
      verwechslungen["G|60>62"] = Anzahl (gelesen 60, gespielt 62)
-   Bestanden: ≥ 90 % auf Anhieb. Hilfe wird danach eine Stufe zurückgenommen
-   (Taste sofort → nach Fehler → nie); unter 60 % wieder eine Stufe mehr.
+   Bestanden: Mindestwerte aus den Einstellungen – Noten auf Anhieb (Vorgabe 100 %) und
+   Rhythmus (Vorgabe 90 % der Abstände innerhalb ±25 % eines Schlags, tempofrei, lesen.js).
+   „Hören und finden“ ohne Rhythmus. Bestanden → nach kurzer Pause automatisch die nächste
+   Lektion (abschaltbar). Auftrag 2026-12-03: „nicht nur die treffsicherheit, sondern auch den
+   rythmus testen und anzeigen. Automatisch weiter gehen wenn die Mingrenze erreicht ist z.B.
+   Noten 100% Rythmus 90% in +/- toleranz. Toleranzen und mindestwerte in einstellungen setzbar.“
+   Hilfe wird nach Bestehen eine Stufe zurückgenommen (Taste sofort → nach Fehler → nie);
+   unter 60 % wieder eine Stufe mehr. Der Kurs braucht kein geladenes Stück.
 */
 const Kurs = (() => {
   const KEY = "notenfall.kurs";
@@ -152,12 +158,18 @@ const Kurs = (() => {
       P.verwechslungen[k] = (P.verwechslungen[k] || 0) + 1;
     }
     st.versuche++; st.letzte = r.quote; st.beste = Math.max(st.beste, r.quote);
-    if (r.quote >= 0.9 && r.gespielt === r.schritte) { st.bestanden = true; st.hilfe = Math.max(0, st.hilfe - 1); }
+    const rh = lk.vorspielen ? null : r.rhythmus;
+    if (rh !== null && rh !== undefined) { st.rhythmus = rh; st.besterRhythmus = Math.max(st.besterRhythmus || 0, rh); }
+    const E = ziele();
+    st.jetzt = r.quote >= E.noten - 1e-9 && r.gespielt === r.schritte && (rh === null || rh === undefined || rh >= E.rhythmus - 1e-9);
+    if (st.jetzt) { st.bestanden = true; st.hilfe = Math.max(0, st.hilfe - 1); }
     else if (r.quote < 0.6) st.hilfe = Math.min(2, st.hilfe + 1);
     P.lektionen[lk.id] = st;
     speichern();
     return st;
   }
+
+  const ziele = () => { const E = window.Lerner ? Lerner.einstellungen() : {}; return { noten: (E.kursNoten ?? 100) / 100, rhythmus: (E.kursRhythmus ?? 90) / 100, tol: (E.kursToleranz ?? 25) / 100, auto: E.kursAuto !== false }; };
 
   /* Häufigste Verwechslungen als Text (für die Ergebnisanzeige). */
   function verwechslungsText(r, u) {
@@ -192,12 +204,20 @@ const Kurs = (() => {
     K.laeuft = id; K.ergebnis = null; zeigen();
     banner(lk.titel); setTimeout(() => banner(""), 1200);
     const r = await Lesen.start(S.song, { groups: S.song.groups.map((g, i) => i), hilfe: st.hilfe,
-                                          zusammen: u.zusammen, vorspielen: !!lk.vorspielen });
+                                          zusammen: u.zusammen, vorspielen: !!lk.vorspielen, toleranz: ziele().tol });
     K.laeuft = null;
     if (!r) { zeigen(); return; }
     const neu = r.abgebrochen && !r.gespielt ? stand(id) : auswerten(lk, u, r);
-    K.ergebnis = { id, r, st: neu, verw: verwechslungsText(r, u) };
+    if (window.Kompetenz && r.gespielt) Kompetenz.ausLesen(lk.vorspielen ? { ...r, rhythmus: null } : r);
+    K.ergebnis = { id, r, st: neu, verw: verwechslungsText(r, u), vorspielen: !!lk.vorspielen };
     zeigen();
+    // automatisch weiter, wenn die Mindestwerte erreicht sind
+    const nachher = ALLE[ALLE.findIndex(l => l.id === id) + 1];
+    if (!r.abgebrochen && neu.jetzt && nachher && ziele().auto && K.offen) {
+      const tok = K.auto = {};
+      banner(`✓ Geschafft – gleich: ${nachher.id} ${nachher.titel}`);
+      setTimeout(() => { banner(""); if (K.auto === tok && K.offen && !K.laeuft) starten(nachher.id); }, 2500);
+    }
   }
 
   function zurueckZumStueck() {
@@ -218,7 +238,8 @@ const Kurs = (() => {
   /* ---------------------------------------------------------------- Oberfläche */
   const css = document.createElement("style");
   css.textContent = `
-    #kurs { width:340px; flex:none; background:var(--panel); border-left:1px solid #333; overflow:auto; padding:10px 12px; }
+    #kurs { width:340px; flex:none; background:var(--panel); border-left:1px solid #333; overflow:auto; padding:10px 12px;
+            position:relative; z-index:6; }   /* über der Ablagefläche (#drop, fixed) – sonst ohne Stück nicht klickbar (2026-12-03) */
     #kurs[hidden] { display:none; }
     #kurs h2 { font-size:15px; margin:2px 0 8px; display:flex; justify-content:space-between; align-items:center; }
     #kurs h3 { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin:14px 0 6px; }
@@ -255,10 +276,13 @@ const Kurs = (() => {
     } else if (K.ergebnis) {
       const { id, r, st, verw } = K.ergebnis, lk = lektion(id);
       const nachher = ALLE[ALLE.findIndex(l => l.id === id) + 1];
-      h += `<div class="erg"><b>${lk.titel}: ${fmtQ(r.quote)} auf Anhieb</b>
+      const Z = ziele(), rh = K.ergebnis.vorspielen ? null : r.rhythmus;
+      h += `<div class="erg"><b>${lk.titel}</b>
+            <div style="margin:4px 0">Noten ${fmtQ(r.quote)} auf Anhieb <span class="klein">(Ziel ${fmtQ(Z.noten)})</span>
+              ${rh !== null && rh !== undefined ? `<br>Rhythmus ${fmtQ(rh)} <span class="klein">(Ziel ${fmtQ(Z.rhythmus)}, ±${fmtQ(Z.tol)} eines Schlags, dein Tempo ♩ ≈ ${r.bpm})</span>` : `<br><span class="klein">Rhythmus: ${K.ergebnis.vorspielen ? "hier nicht bewertet (Hören und finden)" : "zu wenige Töne zum Messen"}</span>`}</div>
             <div class="klein">${r.gespielt} / ${r.schritte} Schritte · ${r.fehler} Fehler${r.uebersprungen ? " · " + r.uebersprungen + " übersprungen" : ""}${r.zeitMedian !== null ? " · " + r.zeitMedian.toFixed(1) + " s je Schritt" : ""}</div>
             ${verw ? `<div class="klein">Verwechselt: ${verw}</div>` : ""}
-            <div class="klein">${st.bestanden ? "✓ bestanden" : "Ziel: 90 % auf Anhieb"} · nächstes Mal: ${HILFE_TEXT[st.hilfe]}</div>
+            <div class="klein">${st.jetzt ? "✓ Mindestwerte erreicht" + (Z.auto && nachher ? " – es geht gleich weiter" : "") : st.bestanden ? "früher schon bestanden" : "noch nicht erreicht"} · nächstes Mal: ${HILFE_TEXT[st.hilfe]}</div>
             <div class="knoepfe"><button id="kNochmal">↻ Nochmal (neue Noten)</button>${nachher ? `<button id="kNaechste">→ ${nachher.id} ${nachher.titel}</button>` : ""}</div></div>`;
     } else {
       h += `<div class="knoepfe" style="display:flex;gap:6px;flex-wrap:wrap"><button id="kWeiter">▶ Weiter: ${nx.id} ${nx.titel}</button>${geraeteKnoepfe()}
@@ -269,7 +293,7 @@ const Kurs = (() => {
       for (const l of s.lektionen) {
         const st = stand(l.id);
         h += `<div class="lk${l.id === (K.laeuft || (K.ergebnis && K.ergebnis.id)) ? " cur" : ""}" data-id="${l.id}" title="Starten">
-              <div class="t"><span>${l.id} ${l.titel}</span><span>${st.bestanden ? "✓" : st.versuche ? fmtQ(st.beste) : ""}</span></div>
+              <div class="t"><span>${l.id} ${l.titel}</span><span>${st.bestanden ? "✓" : st.versuche ? fmtQ(st.beste) + (st.besterRhythmus !== undefined ? " · ♩" + fmtQ(st.besterRhythmus) : "") : ""}</span></div>
               <div class="x">${l.text}</div>
               <div class="x">${HILFE_TEXT[st.hilfe]}${st.versuche ? " · " + st.versuche + "× geübt" : ""}</div>
               <div class="bar"><div style="width:${Math.round(100 * st.beste)}%"></div></div></div>`;
@@ -279,6 +303,7 @@ const Kurs = (() => {
     box.innerHTML = h;
     const $ = id => box.querySelector("#" + id);
     $("kZu").onclick = () => panel(false);
+    box.onclick = () => { K.auto = null; };            // jeder Klick im Kurs hält das automatische Weitergehen an
     if ($("kStopp")) $("kStopp").onclick = () => Lesen.stopp();
     if ($("kNochmal")) $("kNochmal").onclick = () => starten(K.ergebnis.id);
     if ($("kNaechste")) $("kNaechste").onclick = () => starten(ALLE[ALLE.findIndex(l => l.id === K.ergebnis.id) + 1].id);
@@ -313,6 +338,7 @@ const Kurs = (() => {
 
   function panel(auf) {
     K.offen = auf === undefined ? !K.offen : auf;
+    K.auto = null;
     box.hidden = !K.offen;
     if (K.offen && window.Lehrer && !el.lehrer.hidden) Lehrer.panel(false);
     if (K.offen && window.Tutor && Tutor.laeuft()) Tutor.stopp();      // Kurs und Tutor nicht gleichzeitig
@@ -322,6 +348,6 @@ const Kurs = (() => {
     window.dispatchEvent(new Event("resize"));
   }
 
-  return { panel, starten, laeuft: () => !!K.laeuft, _intern: { STUFEN, ALLE, D: () => D, person, gewicht } };
+  return { panel, starten, laeuft: () => !!K.laeuft, stand, lektionen: () => ALLE, ziele, _intern: { STUFEN, ALLE, D: () => D, person, gewicht } };
 })();
 window.Kurs = Kurs;
